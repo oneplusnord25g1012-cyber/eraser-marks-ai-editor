@@ -655,6 +655,38 @@ def save_animation_review(project_id: str, payload: dict):
 
 
 
+
+@app.post("/api/projects/{project_id}/clip-order")
+def save_clip_order(project_id: str, payload: dict):
+    metadata_path, metadata = load_project(project_id)
+    files = metadata.get("files", {})
+    def as_list(value):
+        if isinstance(value, (dict, str)): return [value]
+        return value if isinstance(value, list) else []
+    presenter = as_list(files.get("presenter") or [])
+    animation = as_list(files.get("animation") or [])
+    current = metadata.get("clip_order") or {}
+    def validate_order(key, count):
+        value = payload.get(key, current.get(key, list(range(1, count + 1))))
+        if not isinstance(value, list) or len(value) != count or any(type(x) is not int for x in value) or sorted(value) != list(range(1, count + 1)):
+            raise HTTPException(status_code=400, detail=f"{key} must contain every original file index exactly once.")
+        return value
+    order = {"presenter": validate_order("presenter", len(presenter)), "animation": validate_order("animation", len(animation))}
+    metadata["clip_order"] = order
+    p_ordered = [normalize_file_info(presenter[i - 1], "presenter", i) for i in order["presenter"]]
+    a_ordered = [normalize_file_info(animation[i - 1], "animation", i) for i in order["animation"]]
+    pairings = []
+    for i in range(max(len(p_ordered), len(a_ordered))):
+        p = p_ordered[i] if i < len(p_ordered) else {}
+        a = a_ordered[i] if i < len(a_ordered) else {}
+        pairings.append({"order": i + 1, "presenter": p.get("original_name") or p.get("stored_name") if p else None, "animation": a.get("original_name") or a.get("stored_name") if a else None, "presenter_original_index": order["presenter"][i] if i < len(p_ordered) else None, "animation_original_index": order["animation"][i] if i < len(a_ordered) else None, "complete": bool(p and a)})
+    metadata["script_pairings"] = pairings
+    metadata.pop("edit_plan", None)
+    metadata["next_step"] = "Custom clip order saved. Review the new pairings, then build the draft timeline."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "clip_order": order, "pairings": pairings, "message": "Custom clip order saved. Build a new draft timeline to use it."}
+
+
 @app.post("/api/projects/{project_id}/script")
 def save_project_script(project_id: str, payload: dict):
     """Save source script and deterministic same-index clip pairings."""
@@ -669,13 +701,14 @@ def save_project_script(project_id: str, payload: dict):
     animation = metadata.get("files", {}).get("animation") or []
     if isinstance(presenter, (dict, str)): presenter = [presenter]
     if isinstance(animation, (dict, str)): animation = [animation]
+    order = metadata.get("clip_order") or {}
+    p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
+    a_order = order.get("animation") or list(range(1, len(animation) + 1))
     pairings = []
-    for index in range(max(len(presenter), len(animation))):
-        p = presenter[index] if index < len(presenter) else None
-        a = animation[index] if index < len(animation) else None
-        pi = normalize_file_info(p, "presenter", index + 1) if p else {}
-        ai = normalize_file_info(a, "animation", index + 1) if a else {}
-        pairings.append({"order": index + 1, "presenter": (pi.get("original_name") or pi.get("stored_name")) if p else None, "animation": (ai.get("original_name") or ai.get("stored_name")) if a else None, "complete": bool(p and a)})
+    for index in range(max(len(p_order), len(a_order))):
+        p = normalize_file_info(presenter[p_order[index] - 1], "presenter", p_order[index]) if index < len(p_order) else {}
+        a = normalize_file_info(animation[a_order[index] - 1], "animation", a_order[index]) if index < len(a_order) else {}
+        pairings.append({"order": index + 1, "presenter": p.get("original_name") or p.get("stored_name") if p else None, "animation": a.get("original_name") or a.get("stored_name") if a else None, "presenter_original_index": p_order[index] if index < len(p_order) else None, "animation_original_index": a_order[index] if index < len(a_order) else None, "complete": bool(p and a)})
     metadata["script"] = script
     metadata["script_saved"] = True
     metadata["script_pairings"] = pairings
@@ -738,45 +771,43 @@ def edit_plan(project_id: str, payload: dict):
         metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         return {"project_id": project_id, "saved_items": len(saved), "message": "Timeline edits saved locally. Original videos remain unchanged."}
 
+    order = metadata.get("clip_order") or {}
+    p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
+    a_order = order.get("animation") or list(range(1, len(animation) + 1))
+    p_ordered = [normalize_file_info(presenter[i - 1], "presenter", i) for i in p_order]
+    a_ordered = [normalize_file_info(animation[i - 1], "animation", i) for i in a_order]
     pairings = []
-    for index in range(max(len(presenter), len(animation))):
-        p = presenter[index] if index < len(presenter) else None
-        a = animation[index] if index < len(animation) else None
-        pi = normalize_file_info(p, "presenter", index + 1) if p else {}
-        ai = normalize_file_info(a, "animation", index + 1) if a else {}
-        pairings.append({
-            "order": index + 1,
-            "presenter": (pi.get("original_name") or pi.get("stored_name")) if p else None,
-            "animation": (ai.get("original_name") or ai.get("stored_name")) if a else None,
-            "complete": bool(p and a)
-        })
+    for index in range(max(len(p_ordered), len(a_ordered))):
+        p = p_ordered[index] if index < len(p_ordered) else {}
+        a = a_ordered[index] if index < len(a_ordered) else {}
+        pairings.append({"order": index + 1, "presenter": p.get("original_name") or p.get("stored_name") if p else None, "animation": a.get("original_name") or a.get("stored_name") if a else None, "presenter_original_index": p_order[index] if index < len(p_order) else None, "animation_original_index": a_order[index] if index < len(a_order) else None, "complete": bool(p and a)})
+    duration_by_clip = {}
+    for row in (metadata.get("inspection") or {}).get("presenter") or []:
+        if row.get("ok") and row.get("duration_seconds") is not None:
+            duration_by_clip[len(duration_by_clip) + 1] = float(row["duration_seconds"])
+    segments_by_clip = {}
+    for segment in segments:
+        segments_by_clip.setdefault(int(segment.get("clip_index") or 1), []).append(segment)
     items = []
-    for index, segment in enumerate(segments):
-        clip_index = int(segment.get("clip_index") or 1)
-        animation_info = normalize_file_info(animation[clip_index - 1], "animation", clip_index) if clip_index <= len(animation) else {}
-        items.append({
-            "segment_index": index,
-            "clip_index": clip_index,
-            "presenter_file": segment.get("clip_name"),
-            "source_in": segment.get("start_seconds"),
-            "source_out": segment.get("end_seconds"),
-            "timeline_in": segment.get("timeline_start_seconds"),
-            "timeline_out": segment.get("timeline_end_seconds"),
-            "speech_text": segment.get("text", ""),
-            "animation_file": animation_info.get("original_name") or animation_info.get("stored_name") if animation_info else None,
-            "visual_mode": "presenter",
-            "callout": "",
-            "transition": "cut"
-        })
+    timeline_offset = 0.0
+    for order_index, original_clip_index in enumerate(p_order, 1):
+        clip_segments = sorted(segments_by_clip.get(original_clip_index, []), key=lambda s: float(s.get("start_seconds") or 0))
+        animation_info = a_ordered[order_index - 1] if order_index <= len(a_ordered) else {}
+        presenter_info = p_ordered[order_index - 1]
+        for segment in clip_segments:
+            source_in = float(segment.get("start_seconds") or 0)
+            source_out = float(segment.get("end_seconds") or source_in)
+            items.append({"segment_index": len(items), "clip_index": original_clip_index, "presenter_order": order_index, "presenter_file": presenter_info.get("original_name") or segment.get("clip_name"), "source_in": segment.get("start_seconds"), "source_out": segment.get("end_seconds"), "timeline_in": round(timeline_offset + source_in, 3), "timeline_out": round(timeline_offset + source_out, 3), "speech_text": segment.get("text", ""), "animation_file": animation_info.get("original_name") or animation_info.get("stored_name") if animation_info else None, "visual_mode": "presenter", "callout": "", "transition": "cut"})
+        timeline_offset += duration_by_clip.get(original_clip_index, 0.0)
     plan = {
         "items": items,
         "pairings": pairings,
         "script": metadata.get("script", ""),
         "saved": False,
-        "method_note": "Draft uses the timestamped presenter transcript and pairs animation by the same upload-order index. It does not claim to understand animation meaning or detect gestures. Choose the visual mode and add callouts after reviewing each row."
+        "method_note": "Draft follows your saved presenter and animation order. Source timestamps remain clip-relative and timeline positions are recalculated for the reordered sequence. It does not claim to understand animation meaning or detect gestures."
     }
     metadata["edit_plan"] = plan
-    metadata["next_step"] = "Draft timeline created from speech timestamps and same-order clip pairing. Review the visual choices, captions, callouts and transitions."
+    metadata["next_step"] = "Draft timeline created from your custom clip order. Review the visual choices, captions, callouts and transitions."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "edit_plan": plan, "message": "Draft timeline created. Review and adjust each row before rendering."}
 
