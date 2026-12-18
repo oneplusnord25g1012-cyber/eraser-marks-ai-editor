@@ -907,19 +907,14 @@ def create_automatic_edit(project_id: str):
         grouped.setdefault(original_index, []).append(segment)
 
     items = []
-    concept_terms = {
-        "node", "linked", "list", "array", "stack", "queue", "tree", "graph",
-        "pointer", "address", "memory", "root", "parent", "child", "edge",
-        "head", "next", "null", "binary", "search", "traversal", "element",
-        "index", "indices", "value", "data", "left", "right", "front", "rear",
-        "push", "pop", "insert", "delete", "access", "algorithm"
+    # Select visuals at the start of an illustrative analogy/example, not merely
+    # because a technical term (e.g. head, null or pointer) appears in the speech.
+    illustration_terms = {
+        "imagine", "suppose", "example", "consider", "picture", "visualise",
+        "visualize", "pretend", "scenario", "analogy", "treasure", "hunt"
     }
-    explanation_terms = {
-        "example", "imagine", "suppose", "consider", "visualise", "visualize",
-        "look", "see", "first", "next", "then", "step", "means", "works"
-    }
-
     animation_uses_by_clip = {}
+    animation_playhead_by_index = {}
     inspection = metadata.get("inspection") or {}
     presenter_duration_by_index = {
         index: float(row.get("duration_seconds") or 0)
@@ -946,25 +941,28 @@ def create_automatic_edit(project_id: str):
         for local_index, segment in enumerate(clip_segments):
             speech = str(segment.get("text") or "").strip()
             words = set(re.findall(r"[a-z0-9]+", speech.lower()))
-            concept_hit = bool(words & concept_terms)
-            explanation_hit = bool(words & explanation_terms)
-
-            # Follow the reference's presenter -> explanatory visual -> presenter
-            # rhythm. Semantic cues can bring the paired animation in earlier.
-            middle_band = count >= 2 and 0 < local_index < count - 1
-            second_of_two = count == 2 and local_index == 1
+            speech_lower = speech.lower()
+            has_illustration_cue = bool(words & illustration_terms)
+            treasure_hunt_cue = "treasure" in words and "hunt" in words
+            explicit_analogy_cue = any(term in words for term in (
+                "imagine", "suppose", "example", "pretend", "scenario",
+                "analogy", "picture", "visualise", "visualize"
+            ))
             animation_name = (
                 animation_info.get("original_name") or animation_info.get("stored_name")
                 if animation_info else None
             )
-            # Match the reference's balance: presenter-led opening, one or two
-            # full-screen explanatory animation inserts, then return to Jesica.
-            # Technical terms can trigger an insert; otherwise use the middle of
-            # the spoken clip as the natural visual-explanation window.
+
+            # Only switch to the paired animation when narration actually starts
+            # an analogy/example. Technical vocabulary alone is not a visual cue:
+            # otherwise an unrelated animation can appear during "head/null pointer".
             used_count = animation_uses_by_clip.get(original_index, 0)
-            balanced_middle = middle_band or second_of_two
-            important_explanation = concept_hit or (explanation_hit and len(words) >= 5)
-            use_animation = bool(animation_info) and used_count < 2 and (important_explanation or balanced_middle)
+            use_animation = (
+                bool(animation_info)
+                and used_count < 2
+                and (explicit_analogy_cue or treasure_hunt_cue)
+                and len(words) >= 3
+            )
             if use_animation:
                 animation_uses_by_clip[original_index] = used_count + 1
             callout = ""
@@ -993,13 +991,18 @@ def create_automatic_edit(project_id: str):
             presenter_duration = presenter_duration_by_index.get(original_index, 0.0)
             paired_animation_index = a_order[position - 1] if animation_name else None
             animation_duration = animation_duration_by_index.get(paired_animation_index, 0.0) if paired_animation_index else 0.0
-            # Keep the paired animation moving along the same relative point as the
-            # presenter clip. Each transcript segment must not restart the animation
-            # at frame zero, or later narration will be paired with its opening visuals.
+            # Start the paired visual at its opening frame when its matching
+            # analogy begins. If a second adjacent illustration segment uses it,
+            # continue from the previous animation playhead rather than seeking by
+            # the presenter's unrelated source timestamp.
             animation_seek = (
-                min(max(0.0, source_in / presenter_duration * animation_duration), max(0.0, animation_duration - 0.08))
-                if presenter_duration > 0 and animation_duration > 0 else 0.0
+                min(animation_playhead_by_index.get(paired_animation_index, 0.0), max(0.0, animation_duration - 0.08))
+                if animation_duration > 0 and paired_animation_index else 0.0
             )
+            if use_animation and paired_animation_index and animation_duration > 0:
+                animation_playhead_by_index[paired_animation_index] = (
+                    animation_seek + max(0.0, float(segment.get("end_seconds") or source_in) - source_in)
+                )
 
             items.append({
                 "segment_index": len(items),
@@ -1016,9 +1019,9 @@ def create_automatic_edit(project_id: str):
                 "callout": callout,
                 "transition": "dissolve",
                 "decision_reason": (
-                    "Paired animation selected for the explanatory middle of this presenter clip, following the reference's presenter-to-visual-to-presenter rhythm."
+                    "Paired animation starts with the spoken analogy/example cue; playback begins at the animation's opening frame."
                     if use_animation else
-                    "Presenter retained for the opening, closing or direct-to-camera explanation, following the reference composition."
+                    "Presenter retained because this segment does not begin a clear analogy/example cue; technical terms alone do not trigger an unrelated animation."
                 )
             })
 
@@ -1030,7 +1033,7 @@ def create_automatic_edit(project_id: str):
         "automatic": True,
         "created_by": "reference-guided local editing rules",
         "reference_blueprint": blueprint,
-        "method_note": "The edit follows the saved Agnel John reference profile. Paired animation playback is now time-aligned to the corresponding presenter's relative progress, so each selected speech segment does not restart the animation from frame zero. Pairing still follows the saved upload order; this local version does not yet semantically recognize every animation frame.",
+        "method_note": "The edit follows the saved Agnel John reference profile. Paired animations are triggered by the start of spoken analogies/examples (including explicit treasure-hunt wording), not by technical vocabulary alone. Each selected animation starts at its opening frame and continues its playhead if the next illustration segment uses it. Pairing still follows upload order; animation-frame meaning is not yet independently recognized.",
         "decision_count": len(items),
         "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full"),
         "presenter_scene_count": sum(1 for item in items if item["visual_mode"] == "presenter")
