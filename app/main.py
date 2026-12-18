@@ -1452,16 +1452,16 @@ def render_project_reel(project_id: str):
                 escaped_path = segment_path.resolve().as_posix().replace("'", "'\\''")
                 concat_lines.append(f"file '{escaped_path}'")
             concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+            # Every scene was already encoded with identical video/audio settings
+            # (H.264, 720x1280, 30fps, yuv420p + AAC, 48kHz stereo). Stream-copy
+            # concatenation preserves each scene's timestamps and avoids a second
+            # CFR/timestamp conversion that can collapse the video timeline while
+            # leaving the narration timeline intact.
             command = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
                 "-map", "0:v:0", "-map", "0:a:0",
-                "-vf", "fps=30, settb=AVTB, setpts=PTS-STARTPTS, format=yuv420p",
-                "-af", "aresample=48000, aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo, asetpts=PTS-STARTPTS",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                "-pix_fmt", "yuv420p", "-r", "30",
-                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
-                "-movflags", "+faststart", str(final_path)
+                "-c", "copy", "-movflags", "+faststart", str(final_path)
             ]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1800, check=False)
             if result.returncode != 0 or not final_path.exists():
