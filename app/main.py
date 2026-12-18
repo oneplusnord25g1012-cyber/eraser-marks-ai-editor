@@ -838,7 +838,7 @@ def save_project_script(project_id: str, payload: dict):
     metadata["script_pairings"] = pairings
     metadata["next_step"] = "Source script saved. Review or change the clip order, then let the AI create an automatic edit plan."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Same-numbered presenter and animation clips are paired by upload order."}
+    return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Add [animation N] markers to control exact animation entry points; marker numbers refer to the confirmed animation order."}
 
 
 @app.post("/api/projects/{project_id}/edit-plan")
@@ -1098,8 +1098,9 @@ def create_automatic_edit(project_id: str):
         # Markers written after a sentence anchor that sentence's beginning.
         # A marker on its own line / before any spoken words anchors the next sentence.
         previous_text = before.rstrip()
+        line_prefix = script[script.rfind("\n", 0, match.start()) + 1:match.start()].strip()
         previous_sentence = re.split(r"(?<=[.!?])\s+|\n+", previous_text)[-1].strip() if previous_text else ""
-        if previous_sentence and words(previous_sentence):
+        if line_prefix and previous_sentence and words(previous_sentence):
             anchor_text = previous_sentence
             anchor_index = max(0, len(before_tokens) - len(words(anchor_text)))
         else:
