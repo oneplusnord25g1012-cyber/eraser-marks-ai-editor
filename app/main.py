@@ -712,7 +712,7 @@ def save_project_script(project_id: str, payload: dict):
     metadata["script"] = script
     metadata["script_saved"] = True
     metadata["script_pairings"] = pairings
-    metadata["next_step"] = "Source script saved. Same-numbered clips are paired by upload order; next build a script-aligned edit plan with callouts and transitions."
+    metadata["next_step"] = "Source script saved. Review or change the clip order, then let the AI create an automatic edit plan."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Same-numbered presenter and animation clips are paired by upload order."}
 
@@ -810,6 +810,282 @@ def edit_plan(project_id: str, payload: dict):
     metadata["next_step"] = "Draft timeline created from your custom clip order. Review the visual choices, captions, callouts and transitions."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "edit_plan": plan, "message": "Draft timeline created. Review and adjust each row before rendering."}
+
+
+
+
+def _wrap_caption(value: str, width: int = 42) -> str:
+    words = (value or "").split()
+    lines, line = [], ""
+    for word in words:
+        candidate = (line + " " + word).strip()
+        if len(candidate) > width and line:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        lines.append(line)
+    return "\n".join(lines[:3])
+
+
+def _filter_path(path: Path) -> str:
+    return str(path.resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Path | None, font_file: Path | None) -> str:
+    # Preserve the complete source frame over a softly blurred, portrait-filling background.
+    chain = (
+        f"[{input_label}:v]split=2[bg{input_label}][fg{input_label}];"
+        f"[bg{input_label}]scale=720:1280:force_original_aspect_ratio=increase,"
+        f"crop=720:1280,boxblur=22:3[blur{input_label}];"
+        f"[fg{input_label}]scale=720:1280:force_original_aspect_ratio=decrease,"
+        f"setsar=1[fit{input_label}];"
+        f"[blur{input_label}][fit{input_label}]overlay=(W-w)/2:(H-h)/2,"
+        f"fps=30,setsar=1,format=yuv420p"
+    )
+    font = f":fontfile='{_filter_path(font_file)}'" if font_file and font_file.is_file() else ""
+    caption = (
+        f",drawtext{font}:textfile='{_filter_path(caption_file)}':reload=0:"
+        "fontcolor=white:fontsize=34:line_spacing=9:"
+        "x=(w-text_w)/2:y=h-text_h-105:"
+        "box=1:boxcolor=black@0.58:boxborderw=18"
+    )
+    chain += caption
+    if callout_file and callout_file.is_file() and callout_file.read_text(encoding="utf-8").strip():
+        chain += (
+            f",drawtext{font}:textfile='{_filter_path(callout_file)}':reload=0:"
+            "fontcolor=white:fontsize=27:x=(w-text_w)/2:y=105:"
+            "box=1:boxcolor=black@0.48:boxborderw=12"
+        )
+    return chain + "[v]"
+
+
+@app.post("/api/projects/{project_id}/auto-edit")
+def create_automatic_edit(project_id: str):
+    """Create editing decisions from speech structure, paired clip order and lesson cues."""
+    metadata_path, metadata = load_project(project_id)
+    segments = ((metadata.get("analysis") or {}).get("transcription") or {}).get("segments") or []
+    if not segments:
+        raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the editor has timestamped speech.")
+    presenter = metadata.get("files", {}).get("presenter") or []
+    animation = metadata.get("files", {}).get("animation") or []
+    if isinstance(presenter, (dict, str)): presenter = [presenter]
+    if isinstance(animation, (dict, str)): animation = [animation]
+    order = metadata.get("clip_order") or {}
+    p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
+    a_order = order.get("animation") or list(range(1, len(animation) + 1))
+    p_position = {original: position for position, original in enumerate(p_order, 1)}
+    concept_terms = {
+        "node", "linked", "list", "array", "stack", "queue", "tree", "graph",
+        "pointer", "address", "memory", "root", "parent", "child", "edge",
+        "head", "next", "null", "binary", "search", "traversal", "element"
+    }
+    explanation_terms = {"imagine", "example", "suppose", "consider", "visualise", "visualize", "look", "see"}
+    items, previous_clip = [], None
+    for segment in segments:
+        original_index = int(segment.get("clip_index") or 1)
+        position = p_position.get(original_index, original_index)
+        animation_info = normalize_file_info(animation[a_order[position - 1] - 1], "animation", position) if position <= len(a_order) else {}
+        speech = str(segment.get("text") or "").strip()
+        words = set(re.findall(r"[a-z0-9]+", speech.lower()))
+        concept_hit = bool(words & concept_terms)
+        explanation_hit = bool(words & explanation_terms)
+        # The user's upload-order rule is authoritative. Show its paired animation at
+        # explanatory/concept moments; keep the presenter visible for the rest.
+        use_animation = bool(animation_info and (concept_hit or explanation_hit))
+        callout = ""
+        if "head" in words and "next" in words:
+            callout = "HEAD  →  NODE  →  NEXT"
+        elif "root" in words and ("parent" in words or "child" in words):
+            callout = "ROOT  →  PARENT  →  CHILD"
+        elif "left" in words and "right" in words and ("tree" in words or "child" in words):
+            callout = "LEFT: SMALLER     RIGHT: LARGER"
+        elif "stack" in words and ("push" in words or "pop" in words):
+            callout = "PUSH  ↕  POP"
+        elif "queue" in words and ("front" in words or "rear" in words):
+            callout = "FRONT  →  REAR"
+        items.append({
+            "segment_index": len(items),
+            "clip_index": original_index,
+            "presenter_order": position,
+            "presenter_file": normalize_file_info(presenter[original_index - 1], "presenter", original_index).get("original_name"),
+            "source_in": float(segment.get("start_seconds") or 0),
+            "source_out": float(segment.get("end_seconds") or segment.get("start_seconds") or 0),
+            "speech_text": speech,
+            "animation_file": animation_info.get("original_name") or animation_info.get("stored_name") if animation_info else None,
+            "animation_original_index": a_order[position - 1] if position <= len(a_order) else None,
+            "visual_mode": "animation_full" if use_animation else "presenter",
+            "callout": callout,
+            "transition": "dissolve",
+            "decision_reason": "Paired animation used for a concept/explanation cue." if use_animation else "Presenter retained for direct explanation and continuity."
+        })
+        previous_clip = original_index
+    plan = {
+        "items": items,
+        "saved": True,
+        "automatic": True,
+        "created_by": "local speech-structure editing rules",
+        "method_note": "Automatic first-pass edit: transcript cues choose when the paired animation appears; the presenter remains on screen for direct explanation. Captions and short dissolves are applied during rendering. This local pass does not yet recognise hand gestures or visually understand animation frames.",
+        "decision_count": len(items),
+        "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full")
+    }
+    metadata["edit_plan"] = plan
+    metadata.pop("rendered_file", None)
+    metadata["render_status"] = "plan_ready"
+    metadata["next_step"] = "Automatic edit decisions are ready. Render the Reel to apply portrait framing, captions and smooth transitions."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "edit_plan": plan, "message": f"AI edit plan created for {len(items)} speech segments."}
+
+
+@app.post("/api/projects/{project_id}/render")
+def render_project_reel(project_id: str):
+    """Render a portrait Reel from the saved automatic edit plan without touching source files."""
+    metadata_path, metadata = load_project(project_id)
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="FFmpeg was not found on PATH.")
+    plan = metadata.get("edit_plan") or {}
+    items = plan.get("items") or []
+    if not items:
+        raise HTTPException(status_code=400, detail="Create the automatic edit plan before rendering.")
+    presenter_files = metadata.get("files", {}).get("presenter") or []
+    animation_files = metadata.get("files", {}).get("animation") or []
+    if isinstance(presenter_files, (dict, str)): presenter_files = [presenter_files]
+    if isinstance(animation_files, (dict, str)): animation_files = [animation_files]
+    presenter_by_name = {}
+    for index, item in enumerate(presenter_files, 1):
+        info = normalize_file_info(item, "presenter", index)
+        presenter_by_name[info.get("original_name") or info.get("stored_name")] = (item, index)
+    animation_by_name = {}
+    for index, item in enumerate(animation_files, 1):
+        info = normalize_file_info(item, "animation", index)
+        animation_by_name[info.get("original_name") or info.get("stored_name")] = (item, index)
+    inspection = metadata.get("inspection") or {}
+    presenter_inspection = inspection.get("presenter") or []
+    audio_by_index = {i: bool(row.get("audio_present")) for i, row in enumerate(presenter_inspection, 1)}
+    render_root = BASE / "renders" / project_id
+    render_root.mkdir(parents=True, exist_ok=True)
+    font_file = Path("C:/Windows/Fonts/arial.ttf")
+    temp_root = Path(tempfile.mkdtemp(prefix="render_", dir=str(render_root)))
+    rendered_segments = []
+    durations = []
+    try:
+        for number, item in enumerate(items, 1):
+            name = item.get("presenter_file")
+            if name not in presenter_by_name:
+                raise HTTPException(status_code=400, detail=f"Presenter source for scene {number} is missing.")
+            presenter_item, presenter_index = presenter_by_name[name]
+            presenter_path = safe_project_file(presenter_item, "presenter", presenter_index)
+            source_in = max(0.0, float(item.get("source_in") or 0))
+            source_out = float(item.get("source_out") or source_in)
+            duration = source_out - source_in
+            if duration < 0.12:
+                continue
+            animation_name = item.get("animation_file")
+            use_animation = item.get("visual_mode") == "animation_full" and animation_name in animation_by_name
+            animation_path = None
+            if use_animation:
+                animation_item, animation_index = animation_by_name[animation_name]
+                animation_path = safe_project_file(animation_item, "animation", animation_index)
+            caption_file = temp_root / f"caption_{number:04d}.txt"
+            caption_file.write_text(_wrap_caption(str(item.get("speech_text") or "")), encoding="utf-8")
+            callout_text = str(item.get("callout") or "").strip()
+            callout_file = temp_root / f"callout_{number:04d}.txt"
+            callout_file.write_text(callout_text, encoding="utf-8")
+            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{source_in:.3f}", "-i", str(presenter_path)]
+            if use_animation and animation_path:
+                command += ["-stream_loop", "-1", "-i", str(animation_path)]
+                video_label = "1"
+            else:
+                video_label = "0"
+            has_audio = audio_by_index.get(presenter_index)
+            if not has_audio:
+                audio_input = 2 if use_animation else 1
+                command += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+            else:
+                audio_input = 0
+            video_chain = _portrait_video_chain(video_label, caption_file, callout_file, font_file)
+            audio_chain = f"[{audio_input}:a]atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,aresample=48000[a]"
+            filter_graph = video_chain + ";" + audio_chain
+            segment_path = temp_root / f"segment_{number:04d}.mp4"
+            command += [
+                "-filter_complex", filter_graph, "-map", "[v]", "-map", "[a]",
+                "-t", f"{duration:.3f}", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment_path)
+            ]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
+            if result.returncode != 0 or not segment_path.exists():
+                raise HTTPException(status_code=500, detail=f"Could not render scene {number}: {(result.stderr or 'FFmpeg failed')[-900:]}")
+            rendered_segments.append(segment_path)
+            durations.append(duration)
+        if not rendered_segments:
+            raise HTTPException(status_code=400, detail="No usable speech segments were found in the edit plan.")
+        final_path = render_root / f"eraser_marks_{project_id}.mp4"
+        if len(rendered_segments) == 1:
+            shutil.copy2(rendered_segments[0], final_path)
+        else:
+            transition = min(0.14, min(durations) * 0.22)
+            filters = []
+            for index in range(len(rendered_segments)):
+                filters.append(f"[{index}:v]settb=AVTB,setpts=PTS-STARTPTS[v{index}]")
+                filters.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
+            current_v, current_a = "v0", "a0"
+            elapsed = durations[0]
+            for index in range(1, len(rendered_segments)):
+                next_v, next_a = f"vx{index}", f"ax{index}"
+                offset = max(0.0, elapsed - transition * index)
+                filters.append(f"[{current_v}][v{index}]xfade=transition=fade:duration={transition:.4f}:offset={offset:.4f}[{next_v}]")
+                filters.append(f"[{current_a}][a{index}]acrossfade=d={transition:.4f}:c1=tri:c2=tri[{next_a}]")
+                current_v, current_a = next_v, next_a
+                elapsed += durations[index]
+            final_graph = ";".join(filters) + f";[{current_v}]format=yuv420p[outv];[{current_a}]anull[outa]"
+            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+            for segment_path in rendered_segments:
+                command += ["-i", str(segment_path)]
+            command += [
+                "-filter_complex", final_graph, "-map", "[outv]", "-map", "[outa]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                "-movflags", "+faststart", str(final_path)
+            ]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=1800, check=False)
+            if result.returncode != 0 or not final_path.exists():
+                raise HTTPException(status_code=500, detail=f"Final smooth-transition render failed: {(result.stderr or 'FFmpeg failed')[-1200:]}")
+        metadata["rendered_file"] = str(final_path.relative_to(BASE))
+        metadata["render_status"] = "complete"
+        metadata["render_summary"] = {
+            "scenes_rendered": len(rendered_segments),
+            "duration_seconds_before_transitions": round(sum(durations), 2),
+            "resolution": "720x1280",
+            "frame_rate": 30,
+            "transitions": "short video dissolves with matching audio crossfades",
+            "captions": "Roman-script transcript captions"
+        }
+        metadata["next_step"] = "Reel rendered. Preview or download the MP4 below."
+        metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        return {"project_id": project_id, "status": "complete", "render_summary": metadata["render_summary"], "video_url": f"/api/projects/{project_id}/rendered"}
+    except subprocess.TimeoutExpired:
+        metadata["render_status"] = "failed"
+        metadata["next_step"] = "Rendering timed out. Reduce the number or length of transcript segments and retry."
+        metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        raise HTTPException(status_code=504, detail="Rendering timed out. Your source clips were not changed.")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+
+@app.get("/api/projects/{project_id}/rendered")
+def get_rendered_reel(project_id: str):
+    _, metadata = load_project(project_id)
+    relative = metadata.get("rendered_file")
+    if not relative:
+        raise HTTPException(status_code=404, detail="No rendered Reel is available for this project yet.")
+    target = (BASE / relative).resolve()
+    if BASE.resolve() not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="The rendered Reel file is missing.")
+    return FileResponse(target, media_type="video/mp4", filename=target.name)
+
 
 
 @app.get("/api/projects")
