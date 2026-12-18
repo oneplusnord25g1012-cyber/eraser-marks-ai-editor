@@ -27,6 +27,19 @@ function renderAnalysis(p){
   const editor=segments.length?`<details class="transcript-editor"><summary>Review and correct transcript (${segments.length} timestamped segments)</summary><p class="hint">Edit the Roman-script Tanglish below. Each correction is saved locally; original audio and timestamps remain unchanged. Uncertain words should be checked against the recording.</p><div class="transcript-segments">${segments.map((seg,i)=>{const flagged=Number(seg.avg_logprob??0)<-1||Number(seg.no_speech_prob??0)>0.6||Number(seg.compression_ratio??0)>2.4;return `<label class="segment-row"><span>Segment ${i+1} · ${Number(seg.start_seconds||0).toFixed(2)}–${Number(seg.end_seconds||0).toFixed(2)}s · ${escapeHtml(seg.clip_name||"Presenter clip")} · ${flagged?"Needs review":"No confidence flag"}</span>${seg.original_text&&seg.original_text!==seg.text?`<small class="original-transcript">Whisper original: ${escapeHtml(seg.original_text)}</small>`:""}<textarea class="transcript-edit" data-segment-index="${i}" rows="2">${escapeHtml(seg.text||"")}</textarea></label>`;}).join("")}</div><button class="save-transcript-btn" data-project="${escapeHtml(p.project_id)}">Save transcript corrections</button><span class="save-status" aria-live="polite"></span></details>`:"";
   return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription · Tanglish (Roman script)</strong><p class="hint">Tamil words are written using English letters, not translated. English technical terms are retained.</p><p>${escapeHtml(summary)}</p>${clipRows?`<details><summary>Per-clip transcription diagnostics</summary><ul>${clipRows}</ul></details>`:""}${editor}${segments.length?`<details><summary>Show transcript (plain text)</summary><pre>${escapeHtml(t.transcript_text||segments.map(x=>x.text).join("\\n"))}</pre></details>`:""}</div>`;
 }
+
+function renderAnimationMatchResults(p){
+  const review=p.analysis?.animation_review;
+  if(!review||!review.matches)return "";
+  const rows=review.matches.map(function(match){
+    const candidates=match.candidates||[];
+    return '<div class="animation-match"><b>'+escapeHtml(match.file_name)+'</b>'+(candidates.length?candidates.map(function(candidate){
+      return '<p><strong>'+candidate.score+'% word overlap</strong> · '+Number(candidate.start_seconds||0).toFixed(2)+'–'+Number(candidate.end_seconds||0).toFixed(2)+'s<br>'+escapeHtml(candidate.text)+'<small>Shared words: '+escapeHtml(candidate.matched_terms.join(", "))+'</small></p>';
+    }).join(''):'<p>No shared words found. Review this clip manually.</p>')+'</div>';
+  }).join('');
+  return '<div class="animation-match-list">'+rows+'</div><p class="hint">'+escapeHtml(review.method_note||"")+'</p>';
+}
+
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
   const rows=[];
@@ -43,7 +56,7 @@ async function loadProjects(){
     const c=p.counts||{};
     const summary=`${c.presenter_clips ?? 1} presenter clip(s) · ${c.animation_clips ?? 1} animation clip(s) · 1 reference`;
     const inspected=Boolean(p.inspection);
-    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}${p.project_id==="779f9d07"&&p.analysis?'<div class="animation-review"><button class="animation-preview-btn" data-project="779f9d07">Review animation visuals & match transcript</button><div class="animation-preview-panel"></div></div>':""}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
+    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}${p.project_id==="779f9d07"&&p.analysis?'<div class="animation-review"><button class="animation-preview-btn" data-project="779f9d07" data-descriptions="${escapeHtml(JSON.stringify(p.analysis.animation_review?.clips?.map(c=>c.description)||[]))}">Review animation visuals & match transcript</button><div class="animation-preview-panel"></div>':""}${p.project_id==="779f9d07"?renderAnimationMatchResults(p):""}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
   }).join("");
   projectsEl.querySelectorAll(".inspect-btn").forEach(btn=>btn.addEventListener("click",()=>inspectProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
@@ -85,7 +98,7 @@ async function loadAnimationPreviews(btn){
       }).join('')+'</div><label>Describe what this animation shows<textarea class="animation-description" rows="3" maxlength="1000" placeholder="Example: linked list nodes connected by arrows; each node stores the next address"></textarea></label></div>';
     }).join('');
     panel.innerHTML='<div class="animation-preview-grid">'+saved+'</div><button class="save-animation-review-btn">Save descriptions & find transcript matches</button><span class="animation-save-status" aria-live="polite"></span>';
-    const existing=project.dataset.animationDescriptions;
+    const existing=btn.dataset.descriptions;
     if(existing){try{JSON.parse(existing).forEach(function(value,i){const field=panel.querySelectorAll(".animation-description")[i];if(field)field.value=value;});}catch{}}
     panel.querySelector(".save-animation-review-btn").addEventListener("click",function(){saveAnimationReview(btn.dataset.project,panel);});
     btn.textContent="Reload animation previews";
