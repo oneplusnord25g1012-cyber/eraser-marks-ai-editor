@@ -836,7 +836,7 @@ def save_project_script(project_id: str, payload: dict):
     metadata["script"] = script
     metadata["script_saved"] = True
     metadata["script_pairings"] = pairings
-    metadata["next_step"] = "Source script saved. Review or change the clip order, then let the AI create an automatic edit plan."
+    metadata["next_step"] = "Source script saved. Add [animation N] markers at the spoken phrases where each animation should begin, then build the edit plan."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Add [animation N] markers to control exact animation entry points; marker numbers refer to the confirmed animation order."}
 
