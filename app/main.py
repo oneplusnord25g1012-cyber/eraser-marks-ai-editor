@@ -1405,6 +1405,35 @@ def render_project_reel(project_id: str):
                         f"Filter graph:\n{filter_graph}"
                     )
                 )
+            # Validate every encoded scene before adding it to the final Reel.
+            # A segment with a short video stream would otherwise make the final
+            # assembly freeze while its narration continues.
+            ffprobe = shutil.which("ffprobe")
+            if not ffprobe:
+                raise HTTPException(status_code=503, detail="FFprobe is required to validate rendered scenes.")
+            segment_probe = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "stream=codec_type,duration:format=duration",
+                 "-of", "json", str(segment_path)],
+                capture_output=True, text=True, timeout=90, check=False
+            )
+            if segment_probe.returncode != 0:
+                raise HTTPException(status_code=500, detail=f"Could not validate rendered scene {number}: {(segment_probe.stderr or 'FFprobe failed')[-1200:]}")
+            segment_data = json.loads(segment_probe.stdout or "{}")
+            segment_streams = segment_data.get("streams", [])
+            segment_video = next((row for row in segment_streams if row.get("codec_type") == "video"), {})
+            segment_audio = next((row for row in segment_streams if row.get("codec_type") == "audio"), {})
+            segment_video_duration = float(segment_video.get("duration") or 0)
+            segment_audio_duration = float(segment_audio.get("duration") or 0)
+            if segment_video_duration < duration - 0.15:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        f"Scene {number} is incomplete: expected {duration:.2f}s of video, "
+                        f"but FFmpeg produced {segment_video_duration:.2f}s "
+                        f"(audio {segment_audio_duration:.2f}s). "
+                        "The final Reel was not assembled."
+                    )
+                )
             rendered_segments.append(segment_path)
             rendered_modes.append("animation_full" if use_animation else "presenter")
             durations.append(duration)
@@ -1414,31 +1443,32 @@ def render_project_reel(project_id: str):
         if len(rendered_segments) == 1:
             shutil.copy2(rendered_segments[0], final_path)
         else:
-            # Use FFmpeg's concat filter for both streams. The previous long
-            # xfade chain could terminate its video output early on some
-            # multi-segment timelines while acrossfade continued the audio.
-            # First normalize timestamps; concat then preserves every scene in
-            # order and guarantees the video and narration share one timeline.
-            filters = []
-            concat_inputs = []
-            for index in range(len(rendered_segments)):
-                filters.append(f"[{index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p[v{index}]")
-                filters.append(f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{index}]")
-                concat_inputs.append(f"[v{index}][a{index}]")
-            filters.append("".join(concat_inputs) + f"concat=n={len(rendered_segments)}:v=1:a=1[outv][outa]")
-            final_graph = ";".join(filters)
-            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+            # Join the already-normalized MP4 scene files with the concat demuxer.
+            # This avoids the multi-input concat filter's fragile A/V duration
+            # negotiation on long timelines with many short scenes.
+            concat_list = temp_root / "segments.txt"
+            concat_lines = []
             for segment_path in rendered_segments:
-                command += ["-i", str(segment_path)]
-            command += [
-                "-filter_complex", final_graph, "-map", "[outv]", "-map", "[outa]",
+                escaped_path = segment_path.resolve().as_posix().replace("'", "'\\''")
+                concat_lines.append(f"file '{escaped_path}'")
+            concat_list.write_text("\\n".join(concat_lines) + "\\n", encoding="utf-8")
+            command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-map", "0:v:0", "-map", "0:a:0",
+                "-vf", "fps=30, settb=AVTB, setpts=PTS-STARTPTS, format=yuv420p",
+                "-af", "aresample=48000, aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo, asetpts=PTS-STARTPTS",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                "-pix_fmt", "yuv420p", "-r", "30",
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
                 "-movflags", "+faststart", str(final_path)
             ]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1800, check=False)
             if result.returncode != 0 or not final_path.exists():
-                raise HTTPException(status_code=500, detail=f"Final scene-concat render failed: {(result.stderr or 'FFmpeg failed')[-2400:]}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Final MP4 concatenation failed: {(result.stderr or 'FFmpeg failed')[-4000:]}"
+                )
         # Verify the actual stream lengths before reporting a successful render.
         ffprobe = shutil.which("ffprobe")
         if ffprobe:
