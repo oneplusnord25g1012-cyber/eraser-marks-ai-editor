@@ -963,8 +963,11 @@ def _filter_path(path: Path) -> str:
     return value.replace(":", r"\\:").replace("'", r"\\'")
 
 
-def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Path | None, font_file: Path | None) -> str:
-    # Preserve the complete source frame over a softly blurred, portrait-filling background.
+def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Path | None, font_file: Path | None, duration: float) -> str:
+    # Normalize every scene to a continuous 30fps stream of exactly its timeline
+    # duration. If a source video ends early (common with mismatched animation
+    # lengths), hold its last frame rather than letting the final picture freeze
+    # while the narration continues.
     chain = (
         f"[{input_label}:v]split=2[bg{input_label}][fg{input_label}];"
         f"[bg{input_label}]scale=720:1280:force_original_aspect_ratio=increase,"
@@ -972,6 +975,8 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
         f"[fg{input_label}]scale=720:1280:force_original_aspect_ratio=decrease,"
         f"setsar=1[fit{input_label}];"
         f"[blur{input_label}][fit{input_label}]overlay=(W-w)/2:(H-h)/2,"
+        f"tpad=stop_mode=clone:stop_duration={duration:.3f},"
+        f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
         f"fps=30,setsar=1,format=yuv420p"
     )
     font_option = f"fontfile='{_filter_path(font_file)}':" if font_file and font_file.is_file() else ""
@@ -1376,8 +1381,9 @@ def render_project_reel(project_id: str):
                 command += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
             else:
                 audio_input = 0
-            video_chain = _portrait_video_chain(video_label, caption_file, callout_file, font_file)
-            audio_chain = f"[{audio_input}:a]atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,aresample=48000[a]"
+            video_chain = _portrait_video_chain(video_label, caption_file, callout_file, font_file, duration)
+            # Pad audio too, then trim, so every segment has matching A/V length.
+            audio_chain = f"[{audio_input}:a]aresample=48000,apad=pad_dur={duration:.3f},atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[a]"
             filter_graph = video_chain + ";" + audio_chain
             segment_path = temp_root / f"segment_{number:04d}.mp4"
             command += [
