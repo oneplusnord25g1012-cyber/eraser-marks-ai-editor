@@ -1451,7 +1451,7 @@ def render_project_reel(project_id: str):
             for segment_path in rendered_segments:
                 escaped_path = segment_path.resolve().as_posix().replace("'", "'\\''")
                 concat_lines.append(f"file '{escaped_path}'")
-            concat_list.write_text("\\n".join(concat_lines) + "\\n", encoding="utf-8")
+            concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
             command = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
