@@ -43,11 +43,12 @@ async function loadProjects(){
     const c=p.counts||{};
     const summary=`${c.presenter_clips ?? 1} presenter clip(s) · ${c.animation_clips ?? 1} animation clip(s) · 1 reference`;
     const inspected=Boolean(p.inspection);
-    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
+    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}${p.project_id==="779f9d07"&&p.analysis?'<div class="animation-review"><button class="animation-preview-btn" data-project="779f9d07">Review animation visuals & match transcript</button><div class="animation-preview-panel"></div></div>':""}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
   }).join("");
   projectsEl.querySelectorAll(".inspect-btn").forEach(btn=>btn.addEventListener("click",()=>inspectProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".save-transcript-btn").forEach(btn=>btn.addEventListener("click",()=>saveTranscriptEdits(btn)));
+  projectsEl.querySelectorAll(".animation-preview-btn").forEach(btn=>btn.addEventListener("click",()=>loadAnimationPreviews(btn)));
 }
 async function readApiResponse(response){
   const raw=await response.text();
@@ -70,6 +71,40 @@ async function saveTranscriptEdits(btn){
     await loadProjects();
   }catch(err){status.textContent=`Could not save: ${err.message}`;btn.disabled=false;btn.textContent="Retry saving corrections";}
 }
+
+async function loadAnimationPreviews(btn){
+  const project=btn.closest(".project");
+  const panel=project.querySelector(".animation-preview-panel");
+  btn.disabled=true;btn.textContent="Extracting sample frames…";
+  try{
+    const response=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/animation-previews");
+    const data=await readApiResponse(response);
+    const saved=data.clips.map(function(clip){
+      return '<div class="animation-clip-card"><b>'+escapeHtml(clip.file_name)+'</b><small>'+Number(clip.duration_seconds).toFixed(2)+' seconds</small><div class="animation-frames">'+clip.frames.map(function(frame){
+        return '<figure><img src="'+frame.data_url+'" alt="Sample frame at '+frame.time_seconds+' seconds"><figcaption>'+frame.time_seconds+'s</figcaption></figure>';
+      }).join('')+'</div><label>Describe what this animation shows<textarea class="animation-description" rows="3" maxlength="1000" placeholder="Example: linked list nodes connected by arrows; each node stores the next address"></textarea></label></div>';
+    }).join('');
+    panel.innerHTML='<div class="animation-preview-grid">'+saved+'</div><button class="save-animation-review-btn">Save descriptions & find transcript matches</button><span class="animation-save-status" aria-live="polite"></span>';
+    const existing=project.dataset.animationDescriptions;
+    if(existing){try{JSON.parse(existing).forEach(function(value,i){const field=panel.querySelectorAll(".animation-description")[i];if(field)field.value=value;});}catch{}}
+    panel.querySelector(".save-animation-review-btn").addEventListener("click",function(){saveAnimationReview(btn.dataset.project,panel);});
+    btn.textContent="Reload animation previews";
+  }catch(error){panel.textContent="Could not load previews: "+error.message;btn.textContent="Retry animation previews";}
+  finally{btn.disabled=false;}
+}
+async function saveAnimationReview(projectId,panel){
+  const status=panel.querySelector(".animation-save-status");
+  const button=panel.querySelector(".save-animation-review-btn");
+  const descriptions=Array.from(panel.querySelectorAll(".animation-description")).map(function(field){return field.value;});
+  button.disabled=true;button.textContent="Finding transcript matches…";
+  try{
+    const response=await fetch("/api/projects/"+encodeURIComponent(projectId)+"/animation-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({descriptions:descriptions})});
+    const data=await readApiResponse(response);
+    status.textContent=data.message+" Check the saved match suggestions after the project list reloads.";
+    await loadProjects();
+  }catch(error){status.textContent="Could not save: "+error.message;button.disabled=false;button.textContent="Retry matching";}
+}
+
 async function inspectProject(id,btn){
   btn.disabled=true;btn.textContent="Inspecting media…";
   try{
