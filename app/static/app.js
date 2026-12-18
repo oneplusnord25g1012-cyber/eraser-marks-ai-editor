@@ -41,11 +41,24 @@ function renderAnimationMatchResults(p){
 }
 
 
+
 function renderScriptWorkspace(p){
- if(p.project_id!=="779f9d07")return "";
  const pairs=p.script_pairings||[];
  const rows=pairs.map(pair=>'<div class="script-pair"><b>Order '+pair.order+'</b><span>'+escapeHtml(pair.presenter||"No presenter clip")+'</span><span>↔</span><span>'+escapeHtml(pair.animation||"No animation clip")+'</span></div>').join("");
- return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Clip 1 pairs with clip 1, clip 2 with clip 2, and so on. This order is treated as your instruction, not guessed from filenames.</p><textarea class="project-script" rows="10" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbers if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+'</section>';
+ const plan=p.edit_plan;
+ const planButton=p.script_saved&&p.analysis?.transcription?.segments?.length?'<button class="build-plan-btn" data-project="'+escapeHtml(p.project_id)+'">'+(plan?'Rebuild draft timeline':'Build draft timeline')+'</button>':"";
+ return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Clips are paired by upload order: presenter 1 with animation 1, presenter 2 with animation 2, etc.</p><textarea class="project-script" rows="8" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbering if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+planButton+(plan?renderEditPlan(p):"")+'</section>';
+}
+function renderEditPlan(p){
+ const plan=p.edit_plan||{}, items=plan.items||[];
+ const rows=items.map((item,i)=>{
+  const visuals=[["presenter","Presenter"],["animation_full","Full-screen animation"],["picture_in_picture","Presenter + animation overlay"],["split","Split screen"]];
+  const transitions=[["cut","Cut"],["dissolve","Dissolve"],["zoom","Zoom"]];
+  const visualOptions=visuals.map(([v,l])=>'<option value="'+v+'" '+(item.visual_mode===v?'selected':'')+'>'+l+'</option>').join("");
+  const transitionOptions=transitions.map(([v,l])=>'<option value="'+v+'" '+(item.transition===v?'selected':'')+'>'+l+'</option>').join("");
+  return '<div class="timeline-row" data-index="'+i+'"><div class="timeline-row-head"><b>Scene '+(i+1)+' · Presenter '+item.clip_index+'</b><span>'+Number(item.source_in||0).toFixed(2)+'–'+Number(item.source_out||0).toFixed(2)+'s in '+escapeHtml(item.presenter_file||"clip")+'</span></div><p class="timeline-caption">'+escapeHtml(item.speech_text||"")+'</p><small class="hint">Paired animation: '+escapeHtml(item.animation_file||"No matching animation clip")+'</small><div class="timeline-controls"><label>Visual<select class="timeline-visual">'+visualOptions+'</select></label><label>Transition<select class="timeline-transition">'+transitionOptions+'</select></label><label>On-screen callout / effect<textarea class="timeline-callout" rows="2" maxlength="180" placeholder="e.g. 1 → 2 → 3 above raised fingers">'+escapeHtml(item.callout||"")+'</textarea></label></div></div>';
+ }).join("");
+ return '<div class="edit-plan"><div class="edit-plan-head"><strong>Editable draft timeline · '+items.length+' speech segments</strong><p class="hint">'+escapeHtml(plan.method_note||"")+'</p></div>'+rows+'<button class="save-plan-btn" data-project="'+escapeHtml(p.project_id)+'">Save timeline edits</button><span class="plan-save-status" aria-live="polite"></span></div>';
 }
 
 function renderInspection(p){
@@ -70,6 +83,8 @@ async function loadProjects(){
   projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".save-transcript-btn").forEach(btn=>btn.addEventListener("click",()=>saveTranscriptEdits(btn)));
   projectsEl.querySelectorAll(".save-script-btn").forEach(btn=>btn.addEventListener("click",()=>saveProjectScript(btn)));
+  projectsEl.querySelectorAll(".build-plan-btn").forEach(btn=>btn.addEventListener("click",()=>buildEditPlan(btn)));
+  projectsEl.querySelectorAll(".save-plan-btn").forEach(btn=>btn.addEventListener("click",()=>saveEditPlan(btn)));
   projectsEl.querySelectorAll(".animation-preview-btn").forEach(btn=>btn.addEventListener("click",()=>loadAnimationPreviews(btn)));
 }
 async function readApiResponse(response){
@@ -85,6 +100,20 @@ async function saveProjectScript(btn){
  btn.disabled=true;btn.textContent="Saving script…";status.textContent="";
  try{const response=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/script",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({script})});const data=await readApiResponse(response);status.textContent=data.message;await loadProjects();}
  catch(error){status.textContent="Could not save: "+error.message;btn.disabled=false;btn.textContent="Retry saving script";}
+}
+
+
+async function buildEditPlan(btn){
+ btn.disabled=true;btn.textContent="Building timeline…";
+ try{const r=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/edit-plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})});const d=await readApiResponse(r);await loadProjects();}
+ catch(e){alert("Could not build draft timeline: "+e.message);btn.disabled=false;btn.textContent="Retry building timeline";}
+}
+async function saveEditPlan(btn){
+ const panel=btn.closest(".edit-plan"), status=panel.querySelector(".plan-save-status");
+ const items=[...panel.querySelectorAll(".timeline-row")].map(row=>({visual_mode:row.querySelector(".timeline-visual").value,transition:row.querySelector(".timeline-transition").value,callout:row.querySelector(".timeline-callout").value}));
+ btn.disabled=true;btn.textContent="Saving timeline…";
+ try{const r=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/edit-plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({items})});const d=await readApiResponse(r);status.textContent=d.message;await loadProjects();}
+ catch(e){status.textContent="Could not save: "+e.message;btn.disabled=false;btn.textContent="Retry saving timeline";}
 }
 
 async function saveTranscriptEdits(btn){
