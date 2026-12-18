@@ -7,6 +7,7 @@ import subprocess
 import re
 import statistics
 import tempfile
+import os
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
@@ -313,7 +314,9 @@ def transcribe_presenter(file_items: list) -> dict:
             "segments": [], "clips": []
         }
 
-    model_name = "base"
+    # The small multilingual model is more suitable for Tamil-English code-switching.
+    # Override with ERASER_WHISPER_MODEL=base if memory is constrained.
+    model_name = os.getenv("ERASER_WHISPER_MODEL", "small").strip() or "small"
     try:
         model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4)
     except Exception as exc:
@@ -371,10 +374,15 @@ def transcribe_presenter(file_items: list) -> dict:
             try:
                 segments, detected = model.transcribe(
                     str(wav_path),
-                    beam_size=3,
+                    beam_size=5,
                     vad_filter=False,
                     language=None,
-                    initial_prompt=prompt
+                    initial_prompt=prompt,
+                    condition_on_previous_text=False,
+                    temperature=0.0,
+                    compression_ratio_threshold=2.4,
+                    log_prob_threshold=-1.0,
+                    no_speech_threshold=0.6
                 )
                 for seg in segments:
                     text_value = (seg.text or "").strip()
@@ -410,7 +418,7 @@ def transcribe_presenter(file_items: list) -> dict:
         "status": status,
         "message": (
             f"Transcribed {successful} of {len(clip_reports)} presenter clips. "
-            "Tanglish uses automatic language detection; technical terms are prompted in English."
+            f"Tanglish uses automatic language detection with the {model_name} multilingual model; technical terms are prompted in English."
         ),
         "model": model_name,
         "device": "cpu / int8",
