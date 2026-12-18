@@ -1068,8 +1068,12 @@ def create_automatic_edit(project_id: str):
     if not script:
         raise HTTPException(status_code=400, detail="Save your script with [animation 1], [animation 2], etc. at the points where each animation should begin.")
 
-    presenter = as_list(metadata.get("files", {}).get("presenter") or [])
-    animation = as_list(metadata.get("files", {}).get("animation") or [])
+    presenter = metadata.get("files", {}).get("presenter") or []
+    animation = metadata.get("files", {}).get("animation") or []
+    if isinstance(presenter, (dict, str)):
+        presenter = [presenter]
+    if isinstance(animation, (dict, str)):
+        animation = [animation]
     order = metadata.get("clip_order") or {}
     p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
     a_order = order.get("animation") or list(range(1, len(animation) + 1))
