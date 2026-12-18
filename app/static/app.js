@@ -18,7 +18,12 @@ function renderAnalysis(p){
   const s=a.reference_style||{};const t=a.transcription||{};
   const cuts=(s.cut_timestamps_seconds||[]).slice(0,24).map(x=>`${Number(x).toFixed(1)}s`).join(", ");
   const transcript=(t.transcript_text||"").trim();
-  return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription</strong><p>${escapeHtml(t.message||`${t.segments?.length||0} timestamped speech segments · ${t.model||""} model · ${t.device||""}`)}</p>${transcript?`<details><summary>Show transcript</summary><pre>${escapeHtml(transcript)}</pre></details>`:""}</div>`;
+  const clipRows=(t.clips||[]).map(c=>{
+    const details=[c.language?`Language: ${c.language}${c.language_probability? ` (${Math.round(c.language_probability*100)}%)`: ""}`: "",`Segments: ${c.segments??0}`,c.error||c.message||""].filter(Boolean).join(" · ");
+    return `<li><b>${escapeHtml(c.file_name||`Clip ${c.clip_index}`)}</b> — ${escapeHtml(c.status||"unknown")}<small>${escapeHtml(details)}</small></li>`;
+  }).join("");
+  const summary=t.message||`${t.segments?.length||0} timestamped speech segments · ${t.model||""} model · ${t.device||""}`;
+  return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription</strong><p>${escapeHtml(summary)}</p>${clipRows?`<details><summary>Per-clip transcription diagnostics</summary><ul>${clipRows}</ul></details>`:""}${transcript?`<details><summary>Show transcript</summary><pre>${escapeHtml(transcript)}</pre></details>`:""}</div>`;
 }
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
