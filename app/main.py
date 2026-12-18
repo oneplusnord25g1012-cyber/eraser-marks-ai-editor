@@ -599,7 +599,7 @@ def transcribe_animation_audio(file_items: list) -> dict:
         "status": "complete" if successful == len(clip_reports) and clip_reports else ("partial" if successful else "no_segments"),
         "model": model_name, "device": "cpu / int8",
         "clips": clip_reports, "segments": all_segments,
-        "transcript_text": "\\n".join(row["text"] for row in all_segments),
+        "transcript_text": "\n".join(row["text"] for row in all_segments),
         "message": f"Transcribed animation voice-over in {successful} of {len(clip_reports)} clips. This transcript is used for timing alignment; animation audio is not mixed into the final Reel."
     }
 
@@ -681,7 +681,7 @@ def analyse_project(project_id: str):
     }
     metadata["analysis"] = analysis
     metadata["status"] = "analysed" if analysis["status"] == "complete" else "reference_analysed"
-    metadata["next_step"] = "Reference cut-pattern analysis is ready. Review the transcript; semantic animation matching and timeline planning are the next milestone."
+    metadata["next_step"] = "Presenter and animation voice-overs are transcribed. Build a new automatic edit plan to align animation scenes to matching spoken phrases."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "status": metadata["status"], "analysis": analysis, "next_step": metadata["next_step"]}
 
@@ -1221,7 +1221,7 @@ def create_automatic_edit(project_id: str):
         "decision_count": len(items),
         "animation_scene_count": sum(1 for row in items if row["visual_mode"] == "animation_full"),
         "presenter_scene_count": sum(1 for row in items if row["visual_mode"] == "presenter"),
-        "method_note": "Presenter narration remains the final soundtrack. Animation voice-overs are independently transcribed and matched against presenter speech to estimate the exact start offset; animation frames then follow that matched timeline without looping. If a reliable audio match is unavailable, the editor falls back to an explicit analogy/example cue."
+        "method_note": "Presenter narration remains the final soundtrack. Animation voice-overs are independently transcribed and matched against presenter speech to estimate the start offset; animation frames follow that matched timeline without looping. If a reliable audio match is unavailable, the editor falls back to an explicit analogy/example cue."
     }
     metadata["edit_plan"] = plan
     metadata.pop("rendered_file", None)
