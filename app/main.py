@@ -1408,24 +1408,27 @@ def render_project_reel(project_id: str):
         if len(rendered_segments) == 1:
             shutil.copy2(rendered_segments[0], final_path)
         else:
-            transition = min(0.14, min(durations) * 0.22)
+            # Use one frame-aligned transition duration for BOTH streams.
+            # Previously xfade used up to 0.12s while acrossfade used up to
+            # 0.14s, so video and narration timelines drifted at every join.
+            transition = max(1 / 30, round(min(0.12, min(durations) * 0.22) * 30) / 30)
             filters = []
+            frame_durations = [round(value * 30) / 30 for value in durations]
             for index in range(len(rendered_segments)):
                 filters.append(f"[{index}:v]settb=AVTB,setpts=PTS-STARTPTS[v{index}]")
                 filters.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
             current_v, current_a = "v0", "a0"
-            elapsed = durations[0]
+            elapsed = frame_durations[0]
             for index in range(1, len(rendered_segments)):
                 next_v, next_a = f"vx{index}", f"ax{index}"
                 offset = max(0.0, elapsed - transition * index)
                 # Mark presenter/animation switches with a brief white flash;
                 # use a soft dissolve for cuts within the same visual mode.
                 transition_name = "fadewhite" if rendered_modes[index] != rendered_modes[index - 1] else "fade"
-                transition_duration = min(0.12, transition)
-                filters.append(f"[{current_v}][v{index}]xfade=transition={transition_name}:duration={transition_duration:.4f}:offset={offset:.4f}[{next_v}]")
+                filters.append(f"[{current_v}][v{index}]xfade=transition={transition_name}:duration={transition:.4f}:offset={offset:.4f}[{next_v}]")
                 filters.append(f"[{current_a}][a{index}]acrossfade=d={transition:.4f}:c1=tri:c2=tri[{next_a}]")
                 current_v, current_a = next_v, next_a
-                elapsed += durations[index]
+                elapsed += frame_durations[index]
             final_graph = ";".join(filters) + f";[{current_v}]format=yuv420p[outv];[{current_a}]anull[outa]"
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
             for segment_path in rendered_segments:
