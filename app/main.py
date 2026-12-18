@@ -276,57 +276,128 @@ def analyse_reference(file_info: dict) -> dict:
 
 
 def transcribe_presenter(file_items: list) -> dict:
-    """Transcribe clips with optional faster-whisper; no model is downloaded automatically."""
+    """Transcribe presenter clips from normalized audio; supports Tamil-English code-switching."""
     try:
         from faster_whisper import WhisperModel
     except ImportError:
         return {
-            "available": False,
-            "status": "not_installed",
-            "message": "Speech transcription is not installed yet. Install the optional AI requirements, then run this step again.",
-            "segments": [],
-            "clips": []
+            "available": False, "status": "not_installed",
+            "message": "Speech transcription is not installed. Install requirements-ai.txt and retry.",
+            "segments": [], "clips": []
+        }
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return {
+            "available": False, "status": "ffmpeg_missing",
+            "message": "FFmpeg was not found, so audio could not be extracted for transcription.",
+            "segments": [], "clips": []
         }
 
     model_name = "base"
     try:
         model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4)
     except Exception as exc:
-        return {"available": False, "status": "model_error", "message": f"Could not load Whisper model: {str(exc)[:400]}", "segments": [], "clips": []}
+        return {
+            "available": False, "status": "model_error",
+            "message": f"Could not load Whisper model: {str(exc)[:400]}",
+            "segments": [], "clips": []
+        }
 
+    prompt = (
+        "Tamil and English mixed speech (Tanglish). Preserve spoken Tamil words as Tamil "
+        "or transliteration when appropriate. Keep programming and computer science terms "
+        "in English, including Array, Linked List, Stack, Queue, Tree, Root Node, Parent Node, "
+        "Child Node, Edge, Graph, Binary Search Tree, and Data Structure."
+    )
     all_segments, clip_reports = [], []
     timeline_offset = 0.0
+
     for index, item in enumerate(file_items, 1):
         target = safe_project_file(item, "presenter", index)
         info = inspect_video(item, "presenter", index)
         duration = info.get("duration_seconds") or 0.0
-        try:
-            segments, detected = model.transcribe(str(target), beam_size=1, vad_filter=True)
-            clip_segments = []
-            for seg in segments:
-                row = {
-                    "clip_index": index,
-                    "clip_name": info.get("file_name"),
-                    "start_seconds": round(float(seg.start), 3),
-                    "end_seconds": round(float(seg.end), 3),
-                    "timeline_start_seconds": round(timeline_offset + float(seg.start), 3),
-                    "timeline_end_seconds": round(timeline_offset + float(seg.end), 3),
-                    "text": seg.text.strip()
-                }
-                clip_segments.append(row)
-                all_segments.append(row)
-            clip_reports.append({"clip_index": index, "file_name": info.get("file_name"), "duration_seconds": duration, "language": getattr(detected, "language", None), "segments": len(clip_segments), "status": "transcribed"})
-        except Exception as exc:
-            clip_reports.append({"clip_index": index, "file_name": info.get("file_name"), "status": "error", "error": str(exc)[:400]})
+        report = {
+            "clip_index": index,
+            "file_name": info.get("file_name"),
+            "duration_seconds": duration,
+            "status": "pending",
+            "segments": 0
+        }
+
+        with tempfile.TemporaryDirectory(prefix="eraser-whisper-") as temp_dir:
+            wav_path = Path(temp_dir) / "presenter_audio.wav"
+            command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(target), "-vn", "-ac", "1", "-ar", "16000",
+                "-c:a", "pcm_s16le", str(wav_path)
+            ]
+            try:
+                extraction = subprocess.run(
+                    command, capture_output=True, text=True, timeout=180
+                )
+            except subprocess.TimeoutExpired:
+                report.update({"status": "audio_extraction_timeout", "error": "Audio extraction exceeded 180 seconds."})
+                clip_reports.append(report)
+                timeline_offset += duration
+                continue
+
+            if extraction.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size == 0:
+                error_text = (extraction.stderr or "No audio stream could be extracted.").strip()
+                report.update({"status": "no_audio_or_extraction_failed", "error": error_text[-400:]})
+                clip_reports.append(report)
+                timeline_offset += duration
+                continue
+
+            try:
+                segments, detected = model.transcribe(
+                    str(wav_path),
+                    beam_size=3,
+                    vad_filter=False,
+                    language=None,
+                    initial_prompt=prompt
+                )
+                for seg in segments:
+                    text_value = (seg.text or "").strip()
+                    if not text_value:
+                        continue
+                    row = {
+                        "clip_index": index,
+                        "clip_name": info.get("file_name"),
+                        "start_seconds": round(float(seg.start), 3),
+                        "end_seconds": round(float(seg.end), 3),
+                        "timeline_start_seconds": round(timeline_offset + float(seg.start), 3),
+                        "timeline_end_seconds": round(timeline_offset + float(seg.end), 3),
+                        "text": text_value
+                    }
+                    all_segments.append(row)
+                    report["segments"] += 1
+
+                report["language"] = getattr(detected, "language", None)
+                report["language_probability"] = round(float(getattr(detected, "language_probability", 0) or 0), 3)
+                report["status"] = "transcribed" if report["segments"] else "no_speech_detected"
+                if not report["segments"]:
+                    report["message"] = "Audio was extracted, but Whisper returned no speech segments."
+            except Exception as exc:
+                report.update({"status": "transcription_error", "error": str(exc)[:400]})
+
+        clip_reports.append(report)
         timeline_offset += duration
+
+    successful = sum(1 for c in clip_reports if c.get("status") == "transcribed")
+    status = "complete" if clip_reports and successful == len(clip_reports) else ("partial" if successful else "no_segments")
     return {
         "available": True,
-        "status": "complete" if all(c.get("status") == "transcribed" for c in clip_reports) else "partial",
+        "status": status,
+        "message": (
+            f"Transcribed {successful} of {len(clip_reports)} presenter clips. "
+            "Tanglish uses automatic language detection; technical terms are prompted in English."
+        ),
         "model": model_name,
         "device": "cpu / int8",
         "clips": clip_reports,
         "segments": all_segments,
-        "transcript_text": "\n".join(s["text"] for s in all_segments)
+        "transcript_text": "\\n".join(s["text"] for s in all_segments)
     }
 
 
