@@ -513,7 +513,7 @@ def save_transcription_edits(project_id: str, payload: dict):
             raise HTTPException(status_code=400, detail=f"Transcript segment {index + 1} is too long.")
         segment["text"] = value
         segment["user_reviewed"] = True
-    transcription["transcript_text"] = "\\n".join(s.get("text", "") for s in segments)
+    transcription["transcript_text"] = "\n".join(s.get("text", "") for s in segments)
     transcription["reviewed_segment_count"] = len(segments)
     analysis["transcription"] = transcription
     metadata["analysis"] = analysis
