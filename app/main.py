@@ -953,6 +953,84 @@ def _wrap_caption(value: str, width: int = 42) -> str:
     return "\n".join(lines[:3])
 
 
+def _ass_timestamp(seconds: float) -> str:
+    centiseconds = max(0, int(round(seconds * 100)))
+    hours, remainder = divmod(centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    whole_seconds, fraction = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{whole_seconds:02d}.{fraction:02d}"
+
+
+def _ass_escape(value: str) -> str:
+    # Prevent transcript text from being interpreted as ASS override tags.
+    return str(value or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\\n", " ")
+
+
+def _build_styled_ass(value: str, duration: float) -> str:
+    """Build short, phrase-timed creator captions with selective yellow emphasis."""
+    import textwrap
+
+    raw_words = (value or "").split()
+    if not raw_words or duration <= 0:
+        raw_words = []
+    chunks = []
+    current = []
+    for word in raw_words:
+        current.append(word)
+        if len(current) >= 5 or re.search(r"[.!?][\"')\]]?$", word):
+            chunks.append(current)
+            current = []
+    if current:
+        chunks.append(current)
+
+    emphasis_terms = {
+        "linked", "list", "node", "nodes", "head", "tail", "data", "pointer",
+        "array", "stack", "queue", "tree", "root", "parent", "child", "null",
+        "edge", "graph", "value", "address", "index", "memory", "search"
+    }
+    weighted = [max(1, sum(max(1, len(re.sub(r"[^A-Za-z0-9]", "", w))) for w in chunk)) for chunk in chunks]
+    total_weight = sum(weighted) or 1
+    header = (
+        "[Script Info]\\n"
+        "ScriptType: v4.00+\\n"
+        "PlayResX: 720\\n"
+        "PlayResY: 1280\\n"
+        "WrapStyle: 2\\n"
+        "ScaledBorderAndShadow: yes\\n"
+        "YCbCr Matrix: TV.709\\n"
+        "[V4+ Styles]\\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding\\n"
+        "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,52,52,190,1\\n"
+        "[Events]\\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\\n"
+    )
+    events = []
+    cursor = 0.08
+    available = max(0.2, duration - 0.16)
+    for index, chunk in enumerate(chunks):
+        chunk_duration = available * weighted[index] / total_weight
+        end = min(duration, cursor + chunk_duration)
+        clean = [_ass_escape(w) for w in chunk]
+        candidates = [
+            (i, re.sub(r"[^a-z0-9]", "", w.lower()))
+            for i, w in enumerate(chunk)
+            if re.sub(r"[^a-z0-9]", "", w.lower()) in emphasis_terms
+        ]
+        if candidates:
+            highlight_index = candidates[0][0]
+        else:
+            highlight_index = max(range(len(chunk)), key=lambda i: len(re.sub(r"[^A-Za-z0-9]", "", chunk[i])))
+        clean[highlight_index] = "{\\\\c&H006BE1FF&}" + clean[highlight_index] + "{\\\\c&H00FFFFFF&}"
+        caption = r"\\fad(90,90)" + " ".join(clean)
+        events.append(
+            f"Dialogue: 0,{_ass_timestamp(cursor)},{_ass_timestamp(end)},Default,,0,0,0,,{caption}"
+        )
+        cursor = end
+    return header + "\\n".join(events) + "\\n"
+
+
 def _filter_path(path: Path) -> str:
     """Prefer app-root-relative paths to avoid Windows drive-letter parsing in drawtext."""
     resolved = path.resolve()
@@ -963,7 +1041,7 @@ def _filter_path(path: Path) -> str:
     return value.replace(":", r"\\:").replace("'", r"\\'")
 
 
-def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Path | None, font_file: Path | None, duration: float) -> str:
+def _portrait_video_chain(input_label: str, caption_file: Path, plain_caption_file: Path, use_ass_captions: bool, callout_file: Path | None, font_file: Path | None, duration: float) -> str:
     # Normalize every scene to a continuous 30fps stream of exactly its timeline
     # duration. If a source video ends early (common with mismatched animation
     # lengths), hold its last frame rather than letting the final picture freeze
@@ -980,12 +1058,16 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
         f"fps=30,setsar=1,format=yuv420p"
     )
     font_option = f"fontfile='{_filter_path(font_file)}':" if font_file and font_file.is_file() else ""
-    caption = (
-        f",drawtext={font_option}textfile='{_filter_path(caption_file)}':reload=0:"
-        "fontcolor=white:fontsize=34:line_spacing=9:"
-        "x=(w-text_w)/2:y=h-text_h-105:"
-        "box=1:boxcolor=black@0.58:boxborderw=18"
-    )
+    if use_ass_captions:
+        caption = f",ass=filename='{_filter_path(caption_file)}'"
+    else:
+        # Older FFmpeg builds without libass still get clean, bold, box-free captions.
+        caption = (
+            f",drawtext={font_option}textfile='{_filter_path(plain_caption_file)}':reload=0:"
+            "fontcolor=white:fontsize=44:borderw=3:bordercolor=black@0.9:"
+            "shadowcolor=black@0.75:shadowx=2:shadowy=3:"
+            "line_spacing=8:x=(w-text_w)/2:y=h-text_h-190"
+        )
     chain += caption
     if callout_file and callout_file.is_file() and callout_file.read_text(encoding="utf-8").strip():
         chain += (
@@ -1426,6 +1508,8 @@ def render_project_reel(project_id: str):
     rendered_segments = []
     rendered_modes = []
     durations = []
+    filter_check = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30, check=False)
+    use_ass_captions = bool(re.search(r"\\bass\\s", (filter_check.stdout or "") + (filter_check.stderr or "")))
     try:
         for number, item in enumerate(items, 1):
             name = item.get("presenter_file")
@@ -1444,8 +1528,11 @@ def render_project_reel(project_id: str):
             if use_animation:
                 animation_item, animation_index = animation_by_name[animation_name]
                 animation_path = safe_project_file(animation_item, "animation", animation_index)
-            caption_file = temp_root / f"caption_{number:04d}.txt"
-            caption_file.write_text(_wrap_caption(str(item.get("speech_text") or "")), encoding="utf-8")
+            caption_file = temp_root / f"caption_{number:04d}.ass"
+            plain_caption_file = temp_root / f"caption_{number:04d}.txt"
+            speech_text = str(item.get("speech_text") or "")
+            caption_file.write_text(_build_styled_ass(speech_text, duration), encoding="utf-8-sig")
+            plain_caption_file.write_text(_wrap_caption(speech_text), encoding="utf-8")
             callout_text = str(item.get("callout") or "").strip()
             callout_file = temp_root / f"callout_{number:04d}.txt"
             callout_file.write_text(callout_text, encoding="utf-8")
@@ -1462,7 +1549,7 @@ def render_project_reel(project_id: str):
                 command += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
             else:
                 audio_input = 0
-            video_chain = _portrait_video_chain(video_label, caption_file, callout_file, font_file, duration)
+            video_chain = _portrait_video_chain(video_label, caption_file, plain_caption_file, use_ass_captions, callout_file, font_file, duration)
             # Pad audio too, then trim, so every segment has matching A/V length.
             audio_chain = f"[{audio_input}:a]aresample=48000,apad=pad_dur={duration:.3f},atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[a]"
             filter_graph = video_chain + ";" + audio_chain
