@@ -322,7 +322,12 @@ def tamil_to_roman(text: str) -> str:
 
 def romanize_tamil_transcript(text: str) -> str:
     """Keep English text intact while transliterating Tamil script to Roman letters."""
-    return tamil_to_roman(text)
+    romanized = tamil_to_roman(text)
+    return re.sub(
+        r"(^|[.!?]\\s+)([a-z])",
+        lambda match: match.group(1) + match.group(2).upper(),
+        romanized
+    )
 
 
 
