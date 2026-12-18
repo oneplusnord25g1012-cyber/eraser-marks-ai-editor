@@ -8,6 +8,7 @@ import re
 import statistics
 import tempfile
 import os
+import base64
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
@@ -557,6 +558,99 @@ def analyse_project(project_id: str):
     metadata["next_step"] = "Reference cut-pattern analysis is ready. Review the transcript; semantic animation matching and timeline planning are the next milestone."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "status": metadata["status"], "analysis": analysis, "next_step": metadata["next_step"]}
+
+
+@app.get("/api/projects/{project_id}/animation-previews")
+def animation_previews(project_id: str):
+    """Return representative frames for visual review without modifying source clips."""
+    _, metadata = load_project(project_id)
+    items = metadata.get("files", {}).get("animation") or []
+    if isinstance(items, (dict, str)):
+        items = [items]
+    if not items:
+        raise HTTPException(status_code=400, detail="This project has no animation clips.")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="FFmpeg was not found on PATH.")
+    previews = []
+    for index, item in enumerate(items, 1):
+        target = safe_project_file(item, "animation", index)
+        info = inspect_video(item, "animation", index)
+        duration = float(info.get("duration_seconds") or 0)
+        frames = []
+        for fraction in (0.2, 0.5, 0.8):
+            timestamp = max(0.0, min(duration, duration * fraction))
+            command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{timestamp:.3f}",
+                "-i", str(target), "-frames:v", "1", "-vf", "scale=480:-2",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+            ]
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=35, check=False)
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode == 0 and result.stdout:
+                encoded = base64.b64encode(result.stdout).decode("ascii")
+                frames.append({"time_seconds": round(timestamp, 2), "data_url": "data:image/jpeg;base64," + encoded})
+        previews.append({
+            "clip_index": index,
+            "file_name": info.get("file_name") or normalize_file_info(item, "animation", index).get("original_name"),
+            "duration_seconds": duration,
+            "frames": frames
+        })
+    return {"project_id": project_id, "clips": previews}
+
+
+@app.post("/api/projects/{project_id}/animation-review")
+def save_animation_review(project_id: str, payload: dict):
+    """Save visual descriptions and rank transcript candidates by shared words."""
+    metadata_path, metadata = load_project(project_id)
+    analysis = metadata.get("analysis") or {}
+    segments = (analysis.get("transcription") or {}).get("segments") or []
+    items = metadata.get("files", {}).get("animation") or []
+    if isinstance(items, (dict, str)):
+        items = [items]
+    descriptions = payload.get("descriptions")
+    if not isinstance(descriptions, list) or len(descriptions) != len(items):
+        raise HTTPException(status_code=400, detail="Submit one description for every animation clip.")
+    stop_words = {"the", "and", "for", "with", "from", "this", "that", "your", "you", "are", "was", "were", "have", "has", "into", "one", "show", "shows", "video", "clip", "animation"}
+    def get_terms(value):
+        return {w.lower() for w in re.findall(r"[A-Za-z0-9]+", value or "") if len(w) > 2 and w.lower() not in stop_words}
+    reviewed, matches = [], []
+    for index, (item, description) in enumerate(zip(items, descriptions), 1):
+        if not isinstance(description, str) or len(description.strip()) > 1000:
+            raise HTTPException(status_code=400, detail=f"Description {index} must be text up to 1000 characters.")
+        info = normalize_file_info(item, "animation", index)
+        clip = {"clip_index": index, "file_name": info.get("original_name") or info.get("stored_name") or f"Animation {index}", "description": description.strip()}
+        reviewed.append(clip)
+        clip_terms = get_terms(clip["description"])
+        candidates = []
+        for segment_index, segment in enumerate(segments):
+            segment_terms = get_terms(segment.get("text", ""))
+            overlap = sorted(clip_terms & segment_terms)
+            if overlap:
+                score = round(100 * len(overlap) / max(1, len(clip_terms | segment_terms)))
+                candidates.append({
+                    "segment_index": segment_index,
+                    "start_seconds": segment.get("start_seconds"),
+                    "end_seconds": segment.get("end_seconds"),
+                    "text": segment.get("text", ""),
+                    "score": score,
+                    "matched_terms": overlap
+                })
+        candidates.sort(key=lambda row: (row["score"], len(row["matched_terms"])), reverse=True)
+        matches.append({"clip_index": index, "file_name": clip["file_name"], "candidates": candidates[:5]})
+    review = {
+        "clips": reviewed,
+        "matches": matches,
+        "method_note": "Descriptions are written after viewing sampled frames. Suggestions use shared English/Roman-script words only; this is not AI vision or true semantic understanding."
+    }
+    analysis["animation_review"] = review
+    metadata["analysis"] = analysis
+    metadata["next_step"] = "Animation descriptions saved. Review the suggested transcript matches before timeline planning."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "animation_review": review, "message": "Animation descriptions and draft matches saved locally."}
+
 
 
 @app.get("/api/projects")
