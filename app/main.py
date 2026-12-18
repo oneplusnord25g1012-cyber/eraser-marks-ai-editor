@@ -968,8 +968,6 @@ def _ass_escape(value: str) -> str:
 
 def _build_styled_ass(value: str, duration: float) -> str:
     """Build short, phrase-timed creator captions with selective yellow emphasis."""
-    import textwrap
-
     raw_words = (value or "").split()
     if not raw_words or duration <= 0:
         raw_words = []
@@ -1531,7 +1529,7 @@ def render_project_reel(project_id: str):
             caption_file = temp_root / f"caption_{number:04d}.ass"
             plain_caption_file = temp_root / f"caption_{number:04d}.txt"
             speech_text = str(item.get("speech_text") or "")
-            caption_file.write_text(_build_styled_ass(speech_text, duration), encoding="utf-8-sig")
+            caption_file.write_text(_build_styled_ass(speech_text, duration), encoding="utf-8")
             plain_caption_file.write_text(_wrap_caption(speech_text), encoding="utf-8")
             callout_text = str(item.get("callout") or "").strip()
             callout_file = temp_root / f"callout_{number:04d}.txt"
