@@ -59,21 +59,17 @@ function renderScriptWorkspace(p){
  const pairs=p.script_pairings||[];
  const rows=pairs.map(pair=>'<div class="script-pair"><b>Order '+pair.order+'</b><span>'+escapeHtml(pair.presenter||"No presenter clip")+'</span><span>↔</span><span>'+escapeHtml(pair.animation||"No animation clip")+'</span></div>').join("");
  const plan=p.edit_plan;
- const planButton=p.script_saved&&p.analysis?.transcription?.segments?.length?'<button class="build-plan-btn" data-project="'+escapeHtml(p.project_id)+'">'+(plan?'Rebuild draft timeline':'Build draft timeline')+'</button>':"";
+ const planButton=p.script_saved&&p.analysis?.transcription?.segments?.length?'<button class="build-plan-btn" data-project="'+escapeHtml(p.project_id)+'">'+(plan?'Rebuild AI edit plan':'Create automatic edit plan')+'</button>':"";
  return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Your saved clip order controls pairing: presenter position 1 pairs with animation position 1, and so on.</p><textarea class="project-script" rows="8" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbering if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?renderClipOrder(p)+'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+planButton+(plan?renderEditPlan(p):"")+'</section>';
 }
 function renderEditPlan(p){
  const plan=p.edit_plan||{}, items=plan.items||[];
  const rows=items.map((item,i)=>{
-  const visuals=[["presenter","Presenter"],["animation_full","Full-screen animation"],["picture_in_picture","Presenter + animation overlay"],["split","Split screen"]];
-  const transitions=[["cut","Cut"],["dissolve","Dissolve"],["zoom","Zoom"]];
-  const visualOptions=visuals.map(([v,l])=>'<option value="'+v+'" '+(item.visual_mode===v?'selected':'')+'>'+l+'</option>').join("");
-  const transitionOptions=transitions.map(([v,l])=>'<option value="'+v+'" '+(item.transition===v?'selected':'')+'>'+l+'</option>').join("");
-  return '<div class="timeline-row" data-index="'+i+'"><div class="timeline-row-head"><b>Scene '+(i+1)+' · Presenter '+item.clip_index+'</b><span>'+Number(item.source_in||0).toFixed(2)+'–'+Number(item.source_out||0).toFixed(2)+'s in '+escapeHtml(item.presenter_file||"clip")+'</span></div><p class="timeline-caption">'+escapeHtml(item.speech_text||"")+'</p><small class="hint">Paired animation: '+escapeHtml(item.animation_file||"No matching animation clip")+'</small><div class="timeline-controls"><label>Visual<select class="timeline-visual">'+visualOptions+'</select></label><label>Transition<select class="timeline-transition">'+transitionOptions+'</select></label><label>On-screen callout / effect<textarea class="timeline-callout" rows="2" maxlength="180" placeholder="e.g. 1 → 2 → 3 above raised fingers">'+escapeHtml(item.callout||"")+'</textarea></label></div></div>';
+  const choice=item.visual_mode==="animation_full"?"Paired animation":"Jesica / presenter";
+  return '<div class="timeline-row"><div class="timeline-row-head"><b>Scene '+(i+1)+' · '+choice+'</b><span>'+Number(item.source_in||0).toFixed(2)+'–'+Number(item.source_out||0).toFixed(2)+'s · '+escapeHtml(item.presenter_file||"presenter clip")+'</span></div><p class="timeline-caption">'+escapeHtml(item.speech_text||"")+'</p><small class="hint">AI decision: '+escapeHtml(item.decision_reason||"Keep the clearest visual for this part.")+'</small>'+(item.animation_file?'<small class="hint">Paired animation: '+escapeHtml(item.animation_file)+'</small>':'')+(item.callout?'<p class="timeline-callout-preview">'+escapeHtml(item.callout)+'</p>':'')+'</div>';
  }).join("");
- return '<div class="edit-plan"><div class="edit-plan-head"><strong>AI edit decisions · '+items.length+' speech segments</strong><p class="hint">'+escapeHtml(plan.method_note||"")+'</p><p class="hint">'+(plan.animation_scene_count||0)+' animation-led scenes selected automatically.</p></div>'+rows+'<button class="save-plan-btn" data-project="'+escapeHtml(p.project_id)+'">Save manual adjustments</button><span class="plan-save-status" aria-live="polite"></span>'+(p.rendered_file?'<p><a class="render-link" href="/api/projects/'+escapeHtml(p.project_id)+'/rendered" target="_blank">Preview / download rendered Reel</a></p>':'')+'<button class="render-reel-btn" data-project="'+escapeHtml(p.project_id)+'">'+(p.render_status==="complete"?"Render again":"Render final Reel")+'</button><span class="render-status" aria-live="polite"></span></div>';
+ return '<div class="edit-plan"><div class="edit-plan-head"><strong>Automatic editing decisions · '+items.length+' speech segments</strong><p class="hint">'+escapeHtml(plan.method_note||"")+'</p><p class="hint">'+(plan.animation_scene_count||0)+' animation-led scenes selected automatically.</p></div>'+rows+(p.rendered_file?'<p><a class="render-link" href="/api/projects/'+escapeHtml(p.project_id)+'/rendered" target="_blank">Preview / download rendered Reel</a></p>':'')+'<button class="render-reel-btn" data-project="'+escapeHtml(p.project_id)+'">'+(p.render_status==="complete"?"Render again":"Render final Reel")+'</button><span class="render-status" aria-live="polite"></span></div>';
 }
-
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
   const rows=[];
@@ -99,7 +95,6 @@ async function loadProjects(){
   projectsEl.querySelectorAll(".build-plan-btn").forEach(btn=>btn.addEventListener("click",()=>buildEditPlan(btn)));
   projectsEl.querySelectorAll(".move-clip-btn").forEach(btn=>btn.addEventListener("click",()=>moveClip(btn)));
   projectsEl.querySelectorAll(".save-order-btn").forEach(btn=>btn.addEventListener("click",()=>saveClipOrder(btn)));
-  projectsEl.querySelectorAll(".save-plan-btn").forEach(btn=>btn.addEventListener("click",()=>saveEditPlan(btn)));
   projectsEl.querySelectorAll(".render-reel-btn").forEach(btn=>btn.addEventListener("click",()=>renderProjectReel(btn)));
   projectsEl.querySelectorAll(".animation-preview-btn").forEach(btn=>btn.addEventListener("click",()=>loadAnimationPreviews(btn)));
 }
