@@ -26,3 +26,20 @@ footer{color:#7887aa;text-align:center;font-size:12px;padding:24px}
 .save-status{display:inline-block;margin-left:10px;color:#b9d9c9;font-size:12px}
 
 .original-transcript{display:block;color:#9eafd5;font-size:12px;overflow-wrap:anywhere}
+
+.animation-review{margin-top:14px;padding:13px;border:1px solid #40547c;border-radius:10px;background:#101b33;font-size:13px}
+.animation-preview-btn,.save-animation-review-btn{margin:8px 0;background:#b8c7ff;color:#101a35;padding:9px 13px}
+.animation-preview-grid{display:grid;gap:14px;margin:12px 0}
+.animation-clip-card{padding:12px;border:1px solid #40547c;border-radius:10px;background:#0b1327}
+.animation-clip-card>small{display:block;color:#9eafd5;margin-top:4px}
+.animation-frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.animation-frames figure{margin:0;min-width:0}
+.animation-frames img{display:block;width:100%;height:auto;max-height:180px;object-fit:contain;background:#050914;border-radius:6px}
+.animation-frames figcaption{color:#9eafd5;font-size:11px;margin-top:3px}
+.animation-clip-card label{display:grid;gap:6px}
+.animation-clip-card textarea{font-size:13px}
+.animation-match-list{display:grid;gap:10px;margin-top:12px}
+.animation-match{padding:10px;border:1px solid #40547c;border-radius:8px}
+.animation-match p{color:#cbd6f3;border-top:1px solid #293958;padding-top:8px}
+.animation-match small{display:block;color:#9eafd5;margin-top:4px}
+.animation-save-status{margin-left:8px;color:#b9d9c9}
