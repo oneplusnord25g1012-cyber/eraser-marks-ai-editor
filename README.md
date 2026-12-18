@@ -28,7 +28,7 @@ In the app folder, open Command Prompt and run:
 .venv\Scripts\python.exe -m pip install -r requirements-ai.txt
 ```
 
-Then click **Analyse reference + transcribe speech** again. The first transcription run downloads the `base` Whisper model. Internet is needed for that first model download; subsequent transcription runs can use the downloaded model offline. Speech recognition can make mistakes, especially with Tamil-English code-switching (Tanglish), so review the transcript.
+Then click **Analyse reference + transcribe speech** again. The first transcription run downloads the `medium` multilingual Whisper model (quality-first default). On an 8 GB RAM laptop this can be slow and may use substantial memory. If the app becomes unstable or runs out of memory, start it with `set ERASER_WHISPER_MODEL=small` in the same Command Prompt before running `run.bat`. Internet is needed for that first model download; subsequent transcription runs can use the downloaded model offline. Speech recognition can make mistakes, especially with Tamil-English code-switching (Tanglish), so review the transcript.
 
 ## Important limitations
 
