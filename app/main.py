@@ -842,7 +842,13 @@ def _wrap_caption(value: str, width: int = 42) -> str:
 
 
 def _filter_path(path: Path) -> str:
-    return str(path.resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    """Prefer app-root-relative paths to avoid Windows drive-letter parsing in drawtext."""
+    resolved = path.resolve()
+    try:
+        value = resolved.relative_to(BASE.resolve()).as_posix()
+    except ValueError:
+        value = resolved.as_posix()
+    return value.replace(":", r"\\:").replace("'", r"\\'")
 
 
 def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Path | None, font_file: Path | None) -> str:
@@ -1083,7 +1089,7 @@ def render_project_reel(project_id: str):
                 "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
                 "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment_path)
             ]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False, cwd=str(BASE))
             if result.returncode != 0 or not segment_path.exists():
                 raise HTTPException(status_code=500, detail=f"Could not render scene {number}: {(result.stderr or 'FFmpeg failed')[-900:]}")
             rendered_segments.append(segment_path)
