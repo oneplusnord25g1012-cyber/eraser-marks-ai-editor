@@ -919,6 +919,13 @@ def create_automatic_edit(project_id: str):
         "look", "see", "first", "next", "then", "step", "means", "works"
     }
 
+    animation_uses_by_clip = {}
+    animation_duration_by_name = {
+        (row.get("original_name") or row.get("stored_name")): float(row.get("duration_seconds") or 0)
+        for row in ((metadata.get("inspection") or {}).get("animation") or [])
+        if row.get("ok")
+    }
+
     for original_index in sorted(grouped, key=lambda value: p_position.get(value, value)):
         clip_segments = grouped[original_index]
         position = p_position.get(original_index, original_index)
@@ -940,10 +947,20 @@ def create_automatic_edit(project_id: str):
             # rhythm. Semantic cues can bring the paired animation in earlier.
             middle_band = count >= 2 and 0 < local_index < count - 1
             second_of_two = count == 2 and local_index == 1
-            use_animation = bool(animation_info) and (
-                concept_hit or (explanation_hit and (middle_band or second_of_two))
-                or middle_band or second_of_two
+            animation_name = (
+                animation_info.get("original_name") or animation_info.get("stored_name")
+                if animation_info else None
             )
+            animation_duration = animation_duration_by_name.get(animation_name, 0.0)
+            segment_duration = max(0.0, float(segment.get("end_seconds") or 0) - float(segment.get("start_seconds") or 0))
+            # Show paired animation only for genuinely important concept explanations.
+            # Reuse it at most twice per presenter clip, and only when two complete
+            # plays can fit inside this speech segment; otherwise stay on Jesica.
+            important_explanation = concept_hit or (explanation_hit and len(words) >= 5 and concept_hit)
+            used_count = animation_uses_by_clip.get(original_index, 0)
+            use_animation = bool(animation_info) and important_explanation and used_count < 2 and animation_duration > 0 and segment_duration <= (animation_duration * 2.0)
+            if use_animation:
+                animation_uses_by_clip[original_index] = used_count + 1
             callout = ""
             if "head" in words and "next" in words:
                 callout = "HEAD  →  NODE  →  NEXT"
@@ -966,10 +983,6 @@ def create_automatic_edit(project_id: str):
                 ) if term in words), "")
                 callout = cue
 
-            animation_name = (
-                animation_info.get("original_name") or animation_info.get("stored_name")
-                if animation_info else None
-            )
             items.append({
                 "segment_index": len(items),
                 "clip_index": original_index,
@@ -1076,7 +1089,7 @@ def render_project_reel(project_id: str):
             callout_file.write_text(callout_text, encoding="utf-8")
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{source_in:.3f}", "-i", str(presenter_path)]
             if use_animation and animation_path:
-                command += ["-stream_loop", "-1", "-i", str(animation_path)]
+                command += ["-stream_loop", "1", "-i", str(animation_path)]
                 video_label = "1"
             else:
                 video_label = "0"
