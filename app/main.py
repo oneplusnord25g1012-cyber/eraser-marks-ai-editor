@@ -951,14 +951,14 @@ def create_automatic_edit(project_id: str):
                 animation_info.get("original_name") or animation_info.get("stored_name")
                 if animation_info else None
             )
-            animation_duration = animation_duration_by_name.get(animation_name, 0.0)
-            segment_duration = max(0.0, float(segment.get("end_seconds") or 0) - float(segment.get("start_seconds") or 0))
-            # Show paired animation only for genuinely important concept explanations.
-            # Reuse it at most twice per presenter clip, and only when two complete
-            # plays can fit inside this speech segment; otherwise stay on Jesica.
-            important_explanation = concept_hit or (explanation_hit and len(words) >= 5 and concept_hit)
+            # Match the reference's balance: presenter-led opening, one or two
+            # full-screen explanatory animation inserts, then return to Jesica.
+            # Technical terms can trigger an insert; otherwise use the middle of
+            # the spoken clip as the natural visual-explanation window.
             used_count = animation_uses_by_clip.get(original_index, 0)
-            use_animation = bool(animation_info) and important_explanation and used_count < 2 and animation_duration > 0 and segment_duration <= (animation_duration * 2.0)
+            balanced_middle = middle_band or second_of_two
+            important_explanation = concept_hit or (explanation_hit and len(words) >= 5)
+            use_animation = bool(animation_info) and used_count < 2 and (important_explanation or balanced_middle)
             if use_animation:
                 animation_uses_by_clip[original_index] = used_count + 1
             callout = ""
