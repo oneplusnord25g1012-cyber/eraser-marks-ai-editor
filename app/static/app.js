@@ -1,0 +1,90 @@
+const healthEl = document.querySelector("#health");
+const form = document.querySelector("#projectForm");
+const resultEl = document.querySelector("#result");
+const submit = document.querySelector("#submit");
+const projectsEl = document.querySelector("#projects");
+
+async function checkHealth(){
+  try{
+    const r=await fetch("/api/health"); const d=await r.json();
+    const tools = d.ffmpeg_available && d.ffprobe_available ? "FFmpeg + FFprobe detected · media inspection ready" : "FFmpeg tools not fully detected · install FFmpeg to inspect videos";
+    healthEl.textContent = `Local app online · ${tools}`;
+  }catch{healthEl.textContent="Cannot reach local backend";}
+}
+function escapeHtml(s){return String(s ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function prettySize(bytes){if(!bytes)return "Unknown size";const units=["B","KB","MB","GB"];let n=bytes,i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return `${n.toFixed(i?1:0)} ${units[i]}`;}
+function renderAnalysis(p){
+  const a=p.analysis;if(!a)return "";
+  const s=a.reference_style||{};const t=a.transcription||{};
+  const cuts=(s.cut_timestamps_seconds||[]).slice(0,24).map(x=>`${Number(x).toFixed(1)}s`).join(", ");
+  const transcript=(t.transcript_text||"").trim();
+  return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription</strong><p>${escapeHtml(t.message||`${t.segments?.length||0} timestamped speech segments · ${t.model||""} model · ${t.device||""}`)}</p>${transcript?`<details><summary>Show transcript</summary><pre>${escapeHtml(transcript)}</pre></details>`:""}</div>`;
+}
+function renderInspection(p){
+  const report=p.inspection;if(!report)return "";
+  const rows=[];
+  for(const role of ["presenter","animation"]){
+    (report[role]||[]).forEach(v=>rows.push({role,...v}));
+  }
+  if(report.reference)rows.push({role:"reference",...report.reference});
+  return `<div class="inspection"><strong>Media inspection</strong><p class="hint">${report.summary?.successfully_inspected||0}/${report.summary?.total_files||0} files inspected · ${Number(report.summary?.total_duration_seconds||0).toFixed(1)} seconds total</p>${rows.map(v=>v.ok?`<div class="media-row"><b>${escapeHtml(v.role)}</b><span>${escapeHtml(v.file_name)}</span><span>${escapeHtml(v.duration_display)} · ${escapeHtml(v.resolution)} · ${escapeHtml(v.fps??"?")} fps · ${v.audio_present?"Audio":"No audio"}</span><small>${escapeHtml(v.video_codec||"")} · ${prettySize(v.size_bytes)}</small></div>`:`<div class="media-row error"><b>${escapeHtml(v.role)}</b><span>${escapeHtml(v.file_name||"File")}: ${escapeHtml(v.error)}</span></div>`).join("")}</div>`;
+}
+async function loadProjects(){
+  const r=await fetch("/api/projects"); const items=await readApiResponse(r);
+  if(!items.length){projectsEl.innerHTML='<p class="hint">No projects yet. Create your first one above.</p>';return;}
+  projectsEl.innerHTML=items.map(p=>{
+    const c=p.counts||{};
+    const summary=`${c.presenter_clips ?? 1} presenter clip(s) · ${c.animation_clips ?? 1} animation clip(s) · 1 reference`;
+    const inspected=Boolean(p.inspection);
+    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
+  }).join("");
+  projectsEl.querySelectorAll(".inspect-btn").forEach(btn=>btn.addEventListener("click",()=>inspectProject(btn.dataset.project,btn)));
+  projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
+}
+async function readApiResponse(response){
+  const raw=await response.text();
+  let data;
+  try{data=raw?JSON.parse(raw):{};}catch{throw new Error(`Server returned a non-JSON response (HTTP ${response.status}). Check the app terminal for the backend error, then retry.`);}
+  if(!response.ok)throw new Error(data.detail||`Request failed (HTTP ${response.status})`);
+  return data;
+}
+async function inspectProject(id,btn){
+  btn.disabled=true;btn.textContent="Inspecting media…";
+  try{
+    const r=await fetch(`/api/projects/${encodeURIComponent(id)}/inspect`,{method:"POST"});
+    const d=await readApiResponse(r);
+    resultEl.hidden=false;resultEl.textContent=`Project ${id}: inspected ${d.inspection.summary.successfully_inspected} of ${d.inspection.summary.total_files} files. Total media duration: ${Number(d.inspection.summary.total_duration_seconds).toFixed(1)} seconds.`;
+    await loadProjects();
+  }catch(err){resultEl.hidden=false;resultEl.textContent=`Inspection error: ${err.message}`;btn.disabled=false;btn.textContent="Retry inspection";}
+}
+async function analyseProject(id,btn){
+  btn.disabled=true;btn.textContent="Analysing reference and transcribing…";
+  resultEl.hidden=false;resultEl.textContent="Analysing visual cut patterns and preparing speech transcription. On this laptop, CPU transcription may take a while if the optional model is installed.";
+  try{
+    const r=await fetch(`/api/projects/${encodeURIComponent(id)}/analyse`,{method:"POST"});
+    const d=await readApiResponse(r);
+    const t=d.analysis?.transcription||{};
+    resultEl.textContent=t.status==="not_installed"?`Reference style analysis completed for ${id}. Speech transcription is not installed yet. See the README for the optional installation step.`:`Analysis completed for ${id}. Reference cuts: ${d.analysis?.reference_style?.detected_cut_count??0}. Transcript segments: ${t.segments?.length??0}.`;
+    await loadProjects();
+  }catch(err){resultEl.textContent=`Analysis error: ${err.message}`;btn.disabled=false;btn.textContent="Retry reference analysis";}
+}
+function selectedCount(name){return form.querySelector(`[name="${name}"]`).files.length;}
+form.querySelectorAll('input[type="file"]').forEach(input=>{
+  input.addEventListener("change",()=>{
+    const label=input.closest("label");const old=label.querySelector(".file-count");if(old)old.remove();
+    const count=input.files.length;const note=document.createElement("span");note.className="file-count hint";note.textContent=count?`${count} file(s) selected`:"No files selected";label.appendChild(note);
+  });
+});
+form.addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(!selectedCount("presenter_files")||!selectedCount("animation_files")){resultEl.hidden=false;resultEl.textContent="Please select at least one presenter clip and one animation clip.";return;}
+  submit.disabled=true;submit.textContent="Saving clips…";resultEl.hidden=true;
+  try{
+    const r=await fetch("/api/projects",{method:"POST",body:new FormData(form)});const d=await readApiResponse(r);
+    resultEl.hidden=false;resultEl.textContent=`Project ${d.project_id} created. Saved ${d.counts.presenter_clips} presenter clip(s), ${d.counts.animation_clips} animation clip(s), and 1 reference video locally. Select “Inspect media” on the project below to read each file's technical details.`;
+    form.reset();form.querySelectorAll(".file-count").forEach(n=>n.remove());await loadProjects();
+  }catch(err){resultEl.hidden=false;resultEl.textContent=`Error: ${err.message}`;}
+  finally{submit.disabled=false;submit.textContent="Create editing project";}
+});
+document.querySelector("#refresh").addEventListener("click",loadProjects);
+checkHealth();loadProjects();

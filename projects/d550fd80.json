@@ -1,0 +1,145 @@
+{
+  "project_id": "d550fd80",
+  "instruction": "follow the reference video and apply editing",
+  "files": {
+    "presenter": "uploads\\d550fd80\\presenter.mp4",
+    "animation": "uploads\\d550fd80\\animation.mp4",
+    "reference": "uploads\\d550fd80\\reference.mp4"
+  },
+  "status": "reference_analysed",
+  "next_step": "Reference cut-pattern analysis is ready. Review the transcript; semantic animation matching and timeline planning are the next milestone.",
+  "inspection": {
+    "presenter": [
+      {
+        "ok": true,
+        "file_name": "presenter.mp4",
+        "duration_seconds": 31.56,
+        "duration_display": "0:31.56",
+        "width": 1024,
+        "height": 576,
+        "resolution": "1024 \u00d7 576",
+        "fps": 23.986,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "44100",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 6577695,
+        "bitrate": 1667349
+      }
+    ],
+    "animation": [
+      {
+        "ok": true,
+        "file_name": "animation.mp4",
+        "duration_seconds": 7.04,
+        "duration_display": "0:07.04",
+        "width": 640,
+        "height": 360,
+        "resolution": "640 \u00d7 360",
+        "fps": 24.0,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 1484804,
+        "bitrate": 1687277
+      }
+    ],
+    "reference": {
+      "ok": true,
+      "file_name": "reference.mp4",
+      "duration_seconds": 69.423,
+      "duration_display": "1:09.42",
+      "width": 720,
+      "height": 1280,
+      "resolution": "720 \u00d7 1280",
+      "fps": 24.0,
+      "video_codec": "h264",
+      "audio_present": true,
+      "audio_codec": "aac",
+      "audio_channels": 2,
+      "audio_sample_rate": "44100",
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "size_bytes": 8456331,
+      "bitrate": 974471
+    },
+    "summary": {
+      "total_files": 3,
+      "successfully_inspected": 3,
+      "failed": 0,
+      "total_duration_seconds": 108.023,
+      "has_audio": 3,
+      "without_audio": 0
+    }
+  },
+  "analysis": {
+    "reference_style": {
+      "file_name": "reference.mp4",
+      "duration_seconds": 69.423,
+      "resolution": "720 \u00d7 1280",
+      "fps": 24.0,
+      "orientation": "portrait",
+      "aspect_ratio": 0.5625,
+      "scene_threshold": 0.25,
+      "detected_cut_count": 28,
+      "cut_timestamps_seconds": [
+        6.042,
+        8.625,
+        8.792,
+        12.292,
+        14.208,
+        15.542,
+        18.292,
+        18.458,
+        21.083,
+        24.375,
+        24.542,
+        26.333,
+        28.542,
+        31.625,
+        31.875,
+        34.75,
+        36.75,
+        36.917,
+        38.125,
+        39.417,
+        40.5,
+        40.75,
+        46.833,
+        52.792,
+        53.042,
+        59.375,
+        64.333,
+        64.583
+      ],
+      "estimated_shot_count": 29,
+      "average_shot_seconds": 2.39,
+      "median_shot_seconds": 2.0,
+      "shortest_shot_seconds": 0.166,
+      "longest_shot_seconds": 6.333,
+      "measurement_note": "Cut timing is estimated from visual scene changes. Caption wording, meaning, zoom intent and storytelling are not yet understood automatically."
+    },
+    "transcription": {
+      "available": true,
+      "status": "partial",
+      "model": "base",
+      "device": "cpu / int8",
+      "clips": [
+        {
+          "clip_index": 1,
+          "file_name": "presenter.mp4",
+          "status": "error",
+          "error": "open() got an unexpected keyword argument 'metadata_errors'"
+        }
+      ],
+      "segments": [],
+      "transcript_text": ""
+    },
+    "created_at_note": "Generated locally on this computer.",
+    "status": "reference_analysed_transcription_pending"
+  }
+}

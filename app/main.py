@@ -1,0 +1,373 @@
+from pathlib import Path
+from uuid import uuid4
+from fractions import Fraction
+import json
+import shutil
+import subprocess
+import re
+import statistics
+import tempfile
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+BASE = Path(__file__).resolve().parent.parent
+UPLOADS = BASE / "uploads"
+PROJECTS = BASE / "projects"
+UPLOADS.mkdir(exist_ok=True)
+PROJECTS.mkdir(exist_ok=True)
+ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+
+app = FastAPI(title="Eraser Marks AI Video Editor", version="0.4.0")
+app.mount("/static", StaticFiles(directory=BASE / "app" / "static"), name="static")
+
+@app.get("/")
+def home():
+    return FileResponse(BASE / "app" / "static" / "index.html")
+
+@app.get("/api/health")
+def health():
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    return {
+        "status": "ready",
+        "ffmpeg_available": bool(ffmpeg),
+        "ffprobe_available": bool(ffprobe),
+        "ffmpeg_path": ffmpeg,
+        "ffprobe_path": ffprobe,
+        "message": "Local intake, media inspection and reference cut analysis are available." if ffprobe else "Install FFmpeg (which includes FFprobe) to inspect video files."
+    }
+
+
+def save_video(upload: UploadFile, folder: Path, role: str, index: int) -> dict:
+    original_name = Path(upload.filename or f"{role}_{index}.mp4").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in ALLOWED_VIDEO_SUFFIXES:
+        raise HTTPException(status_code=400, detail=f"{original_name}: unsupported video format")
+    safe_name = f"{role}_{index:02d}{suffix}"
+    target = folder / safe_name
+    with target.open("wb") as out:
+        shutil.copyfileobj(upload.file, out)
+    return {"stored_name": safe_name, "original_name": original_name, "path": str(target.relative_to(BASE))}
+
+
+def load_project(project_id: str) -> tuple[Path, dict]:
+    if not re.fullmatch(r"[a-fA-F0-9]{8}", project_id):
+        raise HTTPException(status_code=400, detail="Invalid project ID.")
+    path = PROJECTS / f"{project_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    try:
+        return path, json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not read project metadata: {exc}")
+
+
+def parse_rate(value: str | None):
+    if not value or value in {"0/0", "N/A"}:
+        return None
+    try:
+        return round(float(Fraction(value)), 3)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def normalize_file_info(file_info, role: str, index: int) -> dict:
+    """Accept both current multi-upload objects and legacy single-upload path strings."""
+    if isinstance(file_info, str):
+        path = file_info
+        name = Path(path).name or f"{role}_{index}.mp4"
+        return {"path": path, "stored_name": name, "original_name": name}
+    if isinstance(file_info, dict):
+        return file_info
+    return {"original_name": f"{role}_{index}", "path": None}
+
+
+def inspect_video(file_info, role: str = "video", index: int = 1) -> dict:
+    file_info = normalize_file_info(file_info, role, index)
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return {"ok": False, "error": "FFprobe not found. Install FFmpeg and add its bin folder to PATH."}
+
+    relative = file_info.get("path")
+    if not relative:
+        return {"ok": False, "error": "No saved file path in project metadata."}
+    target = (BASE / relative).resolve()
+    if BASE.resolve() not in target.parents or not target.is_file():
+        return {"ok": False, "error": "Saved video file is missing or its path is invalid."}
+
+    command = [
+        ffprobe, "-v", "error", "-show_entries",
+        "format=duration,size,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels",
+        "-of", "json", str(target)
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
+        if result.returncode != 0:
+            return {"ok": False, "error": (result.stderr.strip() or "FFprobe could not read this video.")[:600]}
+        data = json.loads(result.stdout or "{}")
+        fmt = data.get("format", {})
+        streams = data.get("streams", [])
+        video = next((s for s in streams if s.get("codec_type") == "video"), {})
+        audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        if not video:
+            return {"ok": False, "error": "No video stream was found in this file."}
+        duration = float(fmt["duration"]) if fmt.get("duration") else None
+        return {
+            "ok": True,
+            "file_name": file_info.get("original_name") or file_info.get("stored_name"),
+            "duration_seconds": round(duration, 3) if duration is not None else None,
+            "duration_display": f"{int(duration // 60)}:{duration % 60:05.2f}" if duration is not None else "Unknown",
+            "width": video.get("width"),
+            "height": video.get("height"),
+            "resolution": f"{video.get('width', '?')} × {video.get('height', '?')}",
+            "fps": parse_rate(video.get("avg_frame_rate") or video.get("r_frame_rate")),
+            "video_codec": video.get("codec_name"),
+            "audio_present": audio is not None,
+            "audio_codec": audio.get("codec_name") if audio else None,
+            "audio_channels": audio.get("channels") if audio else None,
+            "audio_sample_rate": audio.get("sample_rate") if audio else None,
+            "format": fmt.get("format_name"),
+            "size_bytes": int(fmt.get("size") or target.stat().st_size),
+            "bitrate": int(fmt.get("bit_rate")) if fmt.get("bit_rate", "").isdigit() else None,
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Video inspection timed out after 90 seconds."}
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        return {"ok": False, "error": f"Inspection failed: {exc}"}
+
+
+@app.post("/api/projects")
+async def create_project(
+    presenter_files: list[UploadFile] = File(...),
+    animation_files: list[UploadFile] = File(...),
+    reference: UploadFile = File(...),
+    instruction: str = Form("")
+):
+    presenter_files = [f for f in presenter_files if f.filename]
+    animation_files = [f for f in animation_files if f.filename]
+    if not presenter_files:
+        raise HTTPException(status_code=400, detail="Upload at least one presenter clip.")
+    if not animation_files:
+        raise HTTPException(status_code=400, detail="Upload at least one animation clip.")
+    if not reference.filename:
+        raise HTTPException(status_code=400, detail="Upload one reference style video.")
+
+    project_id = str(uuid4())[:8]
+    project_dir = UPLOADS / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    saved_presenter = [save_video(f, project_dir, "presenter", i) for i, f in enumerate(presenter_files, 1)]
+    saved_animation = [save_video(f, project_dir, "animation", i) for i, f in enumerate(animation_files, 1)]
+    saved_reference = save_video(reference, project_dir, "reference", 1)
+
+    metadata = {
+        "project_id": project_id,
+        "instruction": instruction,
+        "files": {"presenter": saved_presenter, "animation": saved_animation, "reference": saved_reference},
+        "counts": {"presenter_clips": len(saved_presenter), "animation_clips": len(saved_animation), "reference_videos": 1},
+        "status": "uploaded",
+        "inspection": None,
+        "next_step": "Run media inspection to collect duration, resolution, frame rate, codecs and audio-track information."
+    }
+    (PROJECTS / f"{project_id}.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return metadata
+
+
+@app.post("/api/projects/{project_id}/inspect")
+def inspect_project(project_id: str):
+    metadata_path, metadata = load_project(project_id)
+    if not shutil.which("ffprobe"):
+        raise HTTPException(status_code=503, detail="FFprobe is not installed or is not on PATH. Install FFmpeg, reopen the app terminal, and try again.")
+
+    files = metadata.get("files", {})
+    report = {"presenter": [], "animation": [], "reference": None, "summary": {}}
+    for role in ("presenter", "animation"):
+        role_files = files.get(role) or []
+        if isinstance(role_files, (dict, str)):
+            role_files = [role_files]
+        if not isinstance(role_files, list):
+            role_files = []
+        report[role] = [inspect_video(item, role, index) for index, item in enumerate(role_files, 1)]
+    reference = files.get("reference")
+    if isinstance(reference, list):
+        reference = reference[0] if reference else None
+    if reference:
+        report["reference"] = inspect_video(reference, "reference", 1)
+
+    all_results = report["presenter"] + report["animation"] + ([report["reference"]] if report["reference"] else [])
+    good = [item for item in all_results if item and item.get("ok")]
+    report["summary"] = {
+        "total_files": len(all_results),
+        "successfully_inspected": len(good),
+        "failed": len(all_results) - len(good),
+        "total_duration_seconds": round(sum(item.get("duration_seconds") or 0 for item in good), 3),
+        "has_audio": sum(1 for item in good if item.get("audio_present")),
+        "without_audio": sum(1 for item in good if not item.get("audio_present")),
+    }
+    metadata["inspection"] = report
+    metadata["status"] = "inspected" if good and len(good) == len(all_results) else "inspection_issues"
+    metadata["next_step"] = "Media metadata is ready. Next milestone: reference-style analysis and speech transcription before timeline planning."
+    try:
+        metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save inspection report: {exc}")
+    return {"project_id": project_id, "status": metadata["status"], "inspection": report, "next_step": metadata["next_step"]}
+
+
+
+def safe_project_file(file_info, role: str, index: int) -> Path:
+    info = normalize_file_info(file_info, role, index)
+    relative = info.get("path")
+    if not relative:
+        raise HTTPException(status_code=400, detail=f"{role} clip {index} has no saved path.")
+    target = (BASE / relative).resolve()
+    if BASE.resolve() not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Saved {role} clip {index} is missing or invalid.")
+    return target
+
+
+def analyse_reference(file_info: dict) -> dict:
+    """Extract measurable editing characteristics; this is not semantic AI vision."""
+    info = normalize_file_info(file_info, "reference", 1)
+    target = safe_project_file(info, "reference", 1)
+    metadata = inspect_video(info, "reference", 1)
+    if not metadata.get("ok"):
+        raise HTTPException(status_code=422, detail=f"Reference inspection failed: {metadata.get('error')}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="FFmpeg was not found on PATH.")
+
+    # Detect abrupt visual changes and their timestamps. FFmpeg writes showinfo to stderr.
+    command = [ffmpeg, "-hide_banner", "-i", str(target), "-vf", "select='gt(scene,0.25)',showinfo", "-an", "-f", "null", "-"]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=240, check=False)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Reference scene analysis timed out after 4 minutes.")
+    cut_times = []
+    for match in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", proc.stderr or ""):
+        value = float(match.group(1))
+        if not cut_times or value - cut_times[-1] > 0.12:
+            cut_times.append(round(value, 3))
+    duration = metadata.get("duration_seconds") or 0.0
+    boundaries = [0.0] + [t for t in cut_times if 0 < t < duration] + ([duration] if duration else [])
+    shot_lengths = [round(b - a, 3) for a, b in zip(boundaries, boundaries[1:]) if b > a]
+    avg_shot = round(statistics.mean(shot_lengths), 2) if shot_lengths else None
+    median_shot = round(statistics.median(shot_lengths), 2) if shot_lengths else None
+    w, h = metadata.get("width") or 0, metadata.get("height") or 0
+    orientation = "portrait" if h > w else "landscape" if w > h else "square"
+    return {
+        "file_name": metadata.get("file_name"),
+        "duration_seconds": duration,
+        "resolution": metadata.get("resolution"),
+        "fps": metadata.get("fps"),
+        "orientation": orientation,
+        "aspect_ratio": round(w / h, 4) if h else None,
+        "scene_threshold": 0.25,
+        "detected_cut_count": len(cut_times),
+        "cut_timestamps_seconds": cut_times[:500],
+        "estimated_shot_count": len(shot_lengths),
+        "average_shot_seconds": avg_shot,
+        "median_shot_seconds": median_shot,
+        "shortest_shot_seconds": min(shot_lengths) if shot_lengths else None,
+        "longest_shot_seconds": max(shot_lengths) if shot_lengths else None,
+        "measurement_note": "Cut timing is estimated from visual scene changes. Caption wording, meaning, zoom intent and storytelling are not yet understood automatically."
+    }
+
+
+def transcribe_presenter(file_items: list) -> dict:
+    """Transcribe clips with optional faster-whisper; no model is downloaded automatically."""
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        return {
+            "available": False,
+            "status": "not_installed",
+            "message": "Speech transcription is not installed yet. Install the optional AI requirements, then run this step again.",
+            "segments": [],
+            "clips": []
+        }
+
+    model_name = "base"
+    try:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4)
+    except Exception as exc:
+        return {"available": False, "status": "model_error", "message": f"Could not load Whisper model: {str(exc)[:400]}", "segments": [], "clips": []}
+
+    all_segments, clip_reports = [], []
+    timeline_offset = 0.0
+    for index, item in enumerate(file_items, 1):
+        target = safe_project_file(item, "presenter", index)
+        info = inspect_video(item, "presenter", index)
+        duration = info.get("duration_seconds") or 0.0
+        try:
+            segments, detected = model.transcribe(str(target), beam_size=1, vad_filter=True)
+            clip_segments = []
+            for seg in segments:
+                row = {
+                    "clip_index": index,
+                    "clip_name": info.get("file_name"),
+                    "start_seconds": round(float(seg.start), 3),
+                    "end_seconds": round(float(seg.end), 3),
+                    "timeline_start_seconds": round(timeline_offset + float(seg.start), 3),
+                    "timeline_end_seconds": round(timeline_offset + float(seg.end), 3),
+                    "text": seg.text.strip()
+                }
+                clip_segments.append(row)
+                all_segments.append(row)
+            clip_reports.append({"clip_index": index, "file_name": info.get("file_name"), "duration_seconds": duration, "language": getattr(detected, "language", None), "segments": len(clip_segments), "status": "transcribed"})
+        except Exception as exc:
+            clip_reports.append({"clip_index": index, "file_name": info.get("file_name"), "status": "error", "error": str(exc)[:400]})
+        timeline_offset += duration
+    return {
+        "available": True,
+        "status": "complete" if all(c.get("status") == "transcribed" for c in clip_reports) else "partial",
+        "model": model_name,
+        "device": "cpu / int8",
+        "clips": clip_reports,
+        "segments": all_segments,
+        "transcript_text": "\n".join(s["text"] for s in all_segments)
+    }
+
+
+@app.post("/api/projects/{project_id}/analyse")
+def analyse_project(project_id: str):
+    metadata_path, metadata = load_project(project_id)
+    files = metadata.get("files", {})
+    reference = files.get("reference")
+    if isinstance(reference, list):
+        reference = reference[0] if reference else None
+    if not reference:
+        raise HTTPException(status_code=400, detail="This project has no reference video.")
+    presenter = files.get("presenter") or []
+    if isinstance(presenter, (dict, str)):
+        presenter = [presenter]
+    if not isinstance(presenter, list):
+        presenter = []
+    if not presenter:
+        raise HTTPException(status_code=400, detail="This project has no presenter clips.")
+
+    style = analyse_reference(reference)
+    transcript = transcribe_presenter(presenter)
+    analysis = {
+        "reference_style": style,
+        "transcription": transcript,
+        "created_at_note": "Generated locally on this computer.",
+        "status": "complete" if transcript.get("available") and transcript.get("status") == "complete" else "reference_analysed_transcription_pending"
+    }
+    metadata["analysis"] = analysis
+    metadata["status"] = "analysed" if analysis["status"] == "complete" else "reference_analysed"
+    metadata["next_step"] = "Reference cut-pattern analysis is ready. Review the transcript; semantic animation matching and timeline planning are the next milestone."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "status": metadata["status"], "analysis": analysis, "next_step": metadata["next_step"]}
+
+
+@app.get("/api/projects")
+def list_projects():
+    items = []
+    for path in sorted(PROJECTS.glob("*.json"), reverse=True):
+        try:
+            items.append(json.loads(path.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return items

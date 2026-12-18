@@ -1,0 +1,293 @@
+{
+  "project_id": "779f9d07",
+  "instruction": "",
+  "files": {
+    "presenter": [
+      {
+        "stored_name": "presenter_01.mp4",
+        "original_name": "Video 3.mp4",
+        "path": "uploads\\779f9d07\\presenter_01.mp4"
+      },
+      {
+        "stored_name": "presenter_02.mp4",
+        "original_name": "Video 2.mp4",
+        "path": "uploads\\779f9d07\\presenter_02.mp4"
+      },
+      {
+        "stored_name": "presenter_03.mp4",
+        "original_name": "Video 1.mp4",
+        "path": "uploads\\779f9d07\\presenter_03.mp4"
+      }
+    ],
+    "animation": [
+      {
+        "stored_name": "animation_01.mp4",
+        "original_name": "Animation Video 4.mp4",
+        "path": "uploads\\779f9d07\\animation_01.mp4"
+      },
+      {
+        "stored_name": "animation_02.mp4",
+        "original_name": "Animation Video 3.mp4",
+        "path": "uploads\\779f9d07\\animation_02.mp4"
+      },
+      {
+        "stored_name": "animation_03.mp4",
+        "original_name": "Animation Video 2.mp4",
+        "path": "uploads\\779f9d07\\animation_03.mp4"
+      },
+      {
+        "stored_name": "animation_04.mp4",
+        "original_name": "Animation Video 1.mp4",
+        "path": "uploads\\779f9d07\\animation_04.mp4"
+      }
+    ],
+    "reference": {
+      "stored_name": "reference_01.mp4",
+      "original_name": "Array Explained in 1 Minute - Made Simple with an Egg Tray! #shorts #array.mp4",
+      "path": "uploads\\779f9d07\\reference_01.mp4"
+    }
+  },
+  "counts": {
+    "presenter_clips": 3,
+    "animation_clips": 4,
+    "reference_videos": 1
+  },
+  "status": "reference_analysed",
+  "next_step": "Reference cut-pattern analysis is ready. Review the transcript; semantic animation matching and timeline planning are the next milestone.",
+  "inspection": {
+    "presenter": [
+      {
+        "ok": true,
+        "file_name": "Video 3.mp4",
+        "duration_seconds": 35.762,
+        "duration_display": "0:35.76",
+        "width": 848,
+        "height": 478,
+        "resolution": "848 \u00d7 478",
+        "fps": 30.004,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 7593629,
+        "bitrate": 1698719
+      },
+      {
+        "ok": true,
+        "file_name": "Video 2.mp4",
+        "duration_seconds": 16.664,
+        "duration_display": "0:16.66",
+        "width": 848,
+        "height": 478,
+        "resolution": "848 \u00d7 478",
+        "fps": 30.004,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 3577827,
+        "bitrate": 1717597
+      },
+      {
+        "ok": true,
+        "file_name": "Video 1.mp4",
+        "duration_seconds": 11.876,
+        "duration_display": "0:11.88",
+        "width": 478,
+        "height": 850,
+        "resolution": "478 \u00d7 850",
+        "fps": 29.977,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 2624013,
+        "bitrate": 1767613
+      }
+    ],
+    "animation": [
+      {
+        "ok": true,
+        "file_name": "Animation Video 4.mp4",
+        "duration_seconds": 10.027,
+        "duration_display": "0:10.03",
+        "width": 640,
+        "height": 360,
+        "resolution": "640 \u00d7 360",
+        "fps": 24.0,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 1544178,
+        "bitrate": 1232056
+      },
+      {
+        "ok": true,
+        "file_name": "Animation Video 3.mp4",
+        "duration_seconds": 8.043,
+        "duration_display": "0:08.04",
+        "width": 640,
+        "height": 360,
+        "resolution": "640 \u00d7 360",
+        "fps": 24.0,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 1745101,
+        "bitrate": 1735843
+      },
+      {
+        "ok": true,
+        "file_name": "Animation Video 2.mp4",
+        "duration_seconds": 10.027,
+        "duration_display": "0:10.03",
+        "width": 640,
+        "height": 360,
+        "resolution": "640 \u00d7 360",
+        "fps": 24.0,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 2266112,
+        "bitrate": 1808068
+      },
+      {
+        "ok": true,
+        "file_name": "Animation Video 1.mp4",
+        "duration_seconds": 7.04,
+        "duration_display": "0:07.04",
+        "width": 640,
+        "height": 360,
+        "resolution": "640 \u00d7 360",
+        "fps": 24.0,
+        "video_codec": "h264",
+        "audio_present": true,
+        "audio_codec": "aac",
+        "audio_channels": 2,
+        "audio_sample_rate": "48000",
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "size_bytes": 1484804,
+        "bitrate": 1687277
+      }
+    ],
+    "reference": {
+      "ok": true,
+      "file_name": "Array Explained in 1 Minute - Made Simple with an Egg Tray! #shorts #array.mp4",
+      "duration_seconds": 69.423,
+      "duration_display": "1:09.42",
+      "width": 720,
+      "height": 1280,
+      "resolution": "720 \u00d7 1280",
+      "fps": 24.0,
+      "video_codec": "h264",
+      "audio_present": true,
+      "audio_codec": "aac",
+      "audio_channels": 2,
+      "audio_sample_rate": "44100",
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "size_bytes": 8456331,
+      "bitrate": 974471
+    },
+    "summary": {
+      "total_files": 8,
+      "successfully_inspected": 8,
+      "failed": 0,
+      "total_duration_seconds": 168.862,
+      "has_audio": 8,
+      "without_audio": 0
+    }
+  },
+  "analysis": {
+    "reference_style": {
+      "file_name": "Array Explained in 1 Minute - Made Simple with an Egg Tray! #shorts #array.mp4",
+      "duration_seconds": 69.423,
+      "resolution": "720 \u00d7 1280",
+      "fps": 24.0,
+      "orientation": "portrait",
+      "aspect_ratio": 0.5625,
+      "scene_threshold": 0.25,
+      "detected_cut_count": 28,
+      "cut_timestamps_seconds": [
+        6.042,
+        8.625,
+        8.792,
+        12.292,
+        14.208,
+        15.542,
+        18.292,
+        18.458,
+        21.083,
+        24.375,
+        24.542,
+        26.333,
+        28.542,
+        31.625,
+        31.875,
+        34.75,
+        36.75,
+        36.917,
+        38.125,
+        39.417,
+        40.5,
+        40.75,
+        46.833,
+        52.792,
+        53.042,
+        59.375,
+        64.333,
+        64.583
+      ],
+      "estimated_shot_count": 29,
+      "average_shot_seconds": 2.39,
+      "median_shot_seconds": 2.0,
+      "shortest_shot_seconds": 0.166,
+      "longest_shot_seconds": 6.333,
+      "measurement_note": "Cut timing is estimated from visual scene changes. Caption wording, meaning, zoom intent and storytelling are not yet understood automatically."
+    },
+    "transcription": {
+      "available": true,
+      "status": "partial",
+      "model": "base",
+      "device": "cpu / int8",
+      "clips": [
+        {
+          "clip_index": 1,
+          "file_name": "Video 3.mp4",
+          "status": "error",
+          "error": "open() got an unexpected keyword argument 'metadata_errors'"
+        },
+        {
+          "clip_index": 2,
+          "file_name": "Video 2.mp4",
+          "status": "error",
+          "error": "open() got an unexpected keyword argument 'metadata_errors'"
+        },
+        {
+          "clip_index": 3,
+          "file_name": "Video 1.mp4",
+          "status": "error",
+          "error": "open() got an unexpected keyword argument 'metadata_errors'"
+        }
+      ],
+      "segments": [],
+      "transcript_text": ""
+    },
+    "created_at_note": "Generated locally on this computer.",
+    "status": "reference_analysed_transcription_pending"
+  }
+}

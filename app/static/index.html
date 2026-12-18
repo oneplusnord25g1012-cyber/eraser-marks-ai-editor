@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eraser Marks AI Video Editor</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="eyebrow">ERASER MARKS · LOCAL WORKSPACE</div>
+      <h1>AI Video Editor</h1>
+      <p class="sub">Build polished educational Reels from presenter footage, animation clips and a reference edit.</p>
+      <div id="health" class="status">Checking local services…</div>
+    </header>
+
+    <section class="panel">
+      <h2>New editing project</h2>
+      <p class="hint">Select multiple clips for the presenter and animation. Keep one reference video as the editing-style guide. Files stay on this computer.</p>
+      <form id="projectForm">
+        <label>Jesica / presenter clips <span class="hint">Select multiple video files</span><input name="presenter_files" type="file" accept="video/*" multiple required></label>
+        <label>Educational animation clips <span class="hint">Select multiple video files</span><input name="animation_files" type="file" accept="video/*" multiple required></label>
+        <label>Reference video <span class="hint">One video showing the target editing style</span><input name="reference" type="file" accept="video/*" required></label>
+        <label>Editing instruction<textarea name="instruction" rows="4" placeholder="Follow the reference's editing style. Match animation clips to the meaning of Jesica's speech. Use full-screen animation for key concepts, presenter close-ups for emphasis, readable Tanglish captions and smooth transitions."></textarea></label>
+        <button id="submit" type="submit">Create editing project</button>
+      </form>
+      <div id="result" class="result" hidden></div>
+    </section>
+
+    <section class="panel">
+      <div class="row"><h2>Recent projects</h2><button class="secondary" id="refresh">Refresh</button></div>
+      <div id="projects" class="projects"><p class="hint">No projects loaded yet.</p></div>
+    </section>
+
+    <footer>Milestone 1.3 · Media inspection + reference cut analysis · Timeline planning and rendering are next</footer>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Optional speech transcription. Install only when ready; first run downloads the Whisper model.
+faster-whisper>=1.1,<2.0
