@@ -351,8 +351,8 @@ def transcribe_presenter(file_items: list) -> dict:
             wav_path = Path(temp_dir) / "presenter_audio.wav"
             command = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(target), "-vn", "-ac", "1", "-ar", "16000",
-                "-c:a", "pcm_s16le", str(wav_path)
+                "-i", str(target), "-vn", "-af", "loudnorm=I=-18:TP=-2:LRA=11",
+                "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)
             ]
             try:
                 extraction = subprocess.run(
@@ -395,13 +395,21 @@ def transcribe_presenter(file_items: list) -> dict:
                         "end_seconds": round(float(seg.end), 3),
                         "timeline_start_seconds": round(timeline_offset + float(seg.start), 3),
                         "timeline_end_seconds": round(timeline_offset + float(seg.end), 3),
-                        "text": text_value
+                        "text": text_value,
+                        "avg_logprob": round(float(getattr(seg, "avg_logprob", 0.0) or 0.0), 3),
+                        "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0.0) or 0.0), 3),
+                        "compression_ratio": round(float(getattr(seg, "compression_ratio", 0.0) or 0.0), 3)
                     }
                     all_segments.append(row)
                     report["segments"] += 1
 
                 report["language"] = getattr(detected, "language", None)
                 report["language_probability"] = round(float(getattr(detected, "language_probability", 0) or 0), 3)
+                clip_segments = [s for s in all_segments if s["clip_index"] == index]
+                if clip_segments:
+                    report["average_log_probability"] = round(statistics.mean(s["avg_logprob"] for s in clip_segments), 3)
+                    report["average_no_speech_probability"] = round(statistics.mean(s["no_speech_prob"] for s in clip_segments), 3)
+                    report["low_confidence_segments"] = sum(1 for s in clip_segments if s["avg_logprob"] < -1.0 or s["no_speech_prob"] > 0.6 or s["compression_ratio"] > 2.4)
                 report["status"] = "transcribed" if report["segments"] else "no_speech_detected"
                 if not report["segments"]:
                     report["message"] = "Audio was extracted, but Whisper returned no speech segments."
