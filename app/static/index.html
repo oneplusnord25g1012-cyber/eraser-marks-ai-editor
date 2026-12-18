@@ -22,6 +22,7 @@
         <label>Jesica / presenter clips <span class="hint">Select multiple video files</span><input name="presenter_files" type="file" accept="video/*" multiple required></label>
         <label>Educational animation clips <span class="hint">Select multiple video files</span><input name="animation_files" type="file" accept="video/*" multiple required></label>
         <label>Reference video <span class="hint">One video showing the target editing style</span><input name="reference" type="file" accept="video/*" required></label>
+        <label>Full spoken script<textarea name="script" rows="8" placeholder="Paste the exact script used for Jesica recording and animation generation. Keep sequence numbering if available."></textarea></label>
         <label>Editing instruction<textarea name="instruction" rows="4" placeholder="Follow the reference's editing style. Match animation clips to the meaning of Jesica's speech. Use full-screen animation for key concepts, presenter close-ups for emphasis, readable Tanglish captions and smooth transitions."></textarea></label>
         <button id="submit" type="submit">Create editing project</button>
       </form>
