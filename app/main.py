@@ -1414,28 +1414,19 @@ def render_project_reel(project_id: str):
         if len(rendered_segments) == 1:
             shutil.copy2(rendered_segments[0], final_path)
         else:
-            # Use one frame-aligned transition duration for BOTH streams.
-            # Previously xfade used up to 0.12s while acrossfade used up to
-            # 0.14s, so video and narration timelines drifted at every join.
-            transition = max(1 / 30, round(min(0.12, min(durations) * 0.22) * 30) / 30)
+            # Use FFmpeg's concat filter for both streams. The previous long
+            # xfade chain could terminate its video output early on some
+            # multi-segment timelines while acrossfade continued the audio.
+            # First normalize timestamps; concat then preserves every scene in
+            # order and guarantees the video and narration share one timeline.
             filters = []
-            frame_durations = [round(value * 30) / 30 for value in durations]
+            concat_inputs = []
             for index in range(len(rendered_segments)):
-                filters.append(f"[{index}:v]settb=AVTB,setpts=PTS-STARTPTS[v{index}]")
-                filters.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
-            current_v, current_a = "v0", "a0"
-            elapsed = frame_durations[0]
-            for index in range(1, len(rendered_segments)):
-                next_v, next_a = f"vx{index}", f"ax{index}"
-                offset = max(0.0, elapsed - transition * index)
-                # Mark presenter/animation switches with a brief white flash;
-                # use a soft dissolve for cuts within the same visual mode.
-                transition_name = "fadewhite" if rendered_modes[index] != rendered_modes[index - 1] else "fade"
-                filters.append(f"[{current_v}][v{index}]xfade=transition={transition_name}:duration={transition:.4f}:offset={offset:.4f}[{next_v}]")
-                filters.append(f"[{current_a}][a{index}]acrossfade=d={transition:.4f}:c1=tri:c2=tri[{next_a}]")
-                current_v, current_a = next_v, next_a
-                elapsed += frame_durations[index]
-            final_graph = ";".join(filters) + f";[{current_v}]format=yuv420p[outv];[{current_a}]anull[outa]"
+                filters.append(f"[{index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p[v{index}]")
+                filters.append(f"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{index}]")
+                concat_inputs.append(f"[v{index}][a{index}]")
+            filters.append("".join(concat_inputs) + f"concat=n={len(rendered_segments)}:v=1:a=1[outv][outa]")
+            final_graph = ";".join(filters)
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
             for segment_path in rendered_segments:
                 command += ["-i", str(segment_path)]
@@ -1447,15 +1438,43 @@ def render_project_reel(project_id: str):
             ]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1800, check=False)
             if result.returncode != 0 or not final_path.exists():
-                raise HTTPException(status_code=500, detail=f"Final smooth-transition render failed: {(result.stderr or 'FFmpeg failed')[-1200:]}")
+                raise HTTPException(status_code=500, detail=f"Final scene-concat render failed: {(result.stderr or 'FFmpeg failed')[-2400:]}")
+        # Verify the actual stream lengths before reporting a successful render.
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            probe = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "stream=codec_type,duration,nb_frames:format=duration",
+                 "-of", "json", str(final_path)],
+                capture_output=True, text=True, timeout=90, check=False
+            )
+            if probe.returncode == 0:
+                probe_data = json.loads(probe.stdout or "{}")
+                stream_rows = probe_data.get("streams", [])
+                video_row = next((row for row in stream_rows if row.get("codec_type") == "video"), {})
+                audio_row = next((row for row in stream_rows if row.get("codec_type") == "audio"), {})
+                video_duration = float(video_row.get("duration") or 0)
+                audio_duration = float(audio_row.get("duration") or 0)
+                if video_duration < max(1.0, audio_duration - 1.0):
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Render validation failed: video is only {video_duration:.2f}s but narration is {audio_duration:.2f}s. The editor will not mark this incomplete file as successful."
+                    )
+            else:
+                video_duration = None
+                audio_duration = None
+        else:
+            video_duration = None
+            audio_duration = None
         metadata["rendered_file"] = str(final_path.relative_to(BASE))
         metadata["render_status"] = "complete"
         metadata["render_summary"] = {
             "scenes_rendered": len(rendered_segments),
             "duration_seconds_before_transitions": round(sum(durations), 2),
+            "video_stream_seconds": round(video_duration, 3) if video_duration is not None else None,
+            "audio_stream_seconds": round(audio_duration, 3) if audio_duration is not None else None,
             "resolution": "720x1280",
             "frame_rate": 30,
-            "transitions": "short dissolves between similar scenes; brief white-flash transitions when switching between presenter and paired animation, with matching audio crossfades",
+            "transitions": "clean scene cuts; smooth transitions will be reintroduced after full-length video validation",
             "captions": "Roman-script transcript captions"
         }
         metadata["next_step"] = "Reel rendered. Preview or download the MP4 below."
