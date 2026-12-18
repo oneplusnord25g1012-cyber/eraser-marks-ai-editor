@@ -862,9 +862,9 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
         f"[blur{input_label}][fit{input_label}]overlay=(W-w)/2:(H-h)/2,"
         f"fps=30,setsar=1,format=yuv420p"
     )
-    font = f":fontfile='{_filter_path(font_file)}'" if font_file and font_file.is_file() else ""
+    font_option = f"fontfile='{_filter_path(font_file)}':" if font_file and font_file.is_file() else ""
     caption = (
-        f",drawtext{font}:textfile='{_filter_path(caption_file)}':reload=0:"
+        f",drawtext={font_option}textfile='{_filter_path(caption_file)}':reload=0:"
         "fontcolor=white:fontsize=34:line_spacing=9:"
         "x=(w-text_w)/2:y=h-text_h-105:"
         "box=1:boxcolor=black@0.58:boxborderw=18"
@@ -872,7 +872,7 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
     chain += caption
     if callout_file and callout_file.is_file() and callout_file.read_text(encoding="utf-8").strip():
         chain += (
-            f",drawtext{font}:textfile='{_filter_path(callout_file)}':reload=0:"
+            f",drawtext={font_option}textfile='{_filter_path(callout_file)}':reload=0:"
             "fontcolor=0xFFE16B:fontsize=31:x=(w-text_w)/2:y=105:"
             "box=1:boxcolor=black@0.56:boxborderw=14"
         )
