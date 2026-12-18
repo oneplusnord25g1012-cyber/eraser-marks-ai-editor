@@ -1098,7 +1098,9 @@ def create_automatic_edit(project_id: str):
             animation_index_by_label[int(label_match.group(1))] = original_index
 
     def words(value):
-        return [w.lower() for w in re.findall(r"[a-z0-9]+", str(value or ""))]
+        # Lowercase before tokenizing so capitalized script words such as
+        # "First", "Node", "Head", "Linked" and "List" are not truncated.
+        return re.findall(r"[a-z0-9]+", str(value or "").lower())
 
     # Accept both [animation 2] and [Animation Video 2] marker styles.
     marker_pattern = re.compile(r"\[\s*animation(?:\s+video)?\s*(\d+)\s*\]", re.IGNORECASE)
@@ -1166,6 +1168,42 @@ def create_automatic_edit(project_id: str):
         for step in range(block.size):
             script_to_transcript[block.a + step] = block.b + step
 
+    def fuzzy_anchor_alignment(anchor_text):
+        """Match a script phrase against Tanglish transcript spellings."""
+        anchor_words = [word for word in words(anchor_text) if len(word) >= 3]
+        if len(anchor_words) < 2 or not transcript_tokens:
+            return None
+        best = None
+        for start_index in range(len(transcript_tokens)):
+            cursor = start_index
+            matched = []
+            scores = []
+            for anchor_word in anchor_words:
+                best_index = None
+                best_score = 0.0
+                for candidate_index in range(cursor, min(len(transcript_tokens), cursor + 5)):
+                    candidate_word = transcript_tokens[candidate_index]["word"]
+                    direct = SequenceMatcher(None, anchor_word, candidate_word).ratio()
+                    consonants_a = re.sub(r"[aeiou]", "", anchor_word)
+                    consonants_b = re.sub(r"[aeiou]", "", candidate_word)
+                    phonetic = SequenceMatcher(None, consonants_a, consonants_b).ratio()
+                    score = max(direct, phonetic)
+                    if score > best_score:
+                        best_score = score
+                        best_index = candidate_index
+                if best_index is not None and best_score >= 0.58:
+                    matched.append((anchor_word, best_index, best_score))
+                    scores.append(best_score)
+                    cursor = best_index + 1
+            coverage = len(matched) / max(1, len(anchor_words))
+            average = sum(scores) / len(scores) if scores else 0.0
+            score = average * coverage
+            if best is None or score > best[0]:
+                best = (score, start_index, matched, coverage)
+        if best and len(best[2]) >= 2 and best[0] >= 0.58:
+            return best
+        return None
+
     marker_events = []
     marker_reports = []
     for spec in marker_specs:
@@ -1188,23 +1226,32 @@ def create_automatic_edit(project_id: str):
         ]
         alignment_method = "sentence_match"
         if len(candidates) < 2:
-            # A single shared word (for example "list") is not a reliable anchor:
-            # it can match an earlier intro instead of the marked hook. When the
-            # script and Whisper wording differ heavily, preserve sequence order
-            # and estimate the corresponding position across the ordered clips.
-            expected_position = round(
-                (anchor / max(1, len(script_tokens))) * max(0, len(transcript_tokens) - 1)
-            )
-            local_candidates = [
-                (idx, script_to_transcript[idx])
-                for idx in range(max(0, anchor - 18), min(len(script_tokens), max(sentence_end, anchor + 1) + 18))
-                if idx in script_to_transcript
-            ]
-            if len(candidates) == 1 and local_candidates:
-                candidates = local_candidates
-                alignment_method = "sequence_order_match"
-            elif not candidates:
-                alignment_method = "sequence_position_fallback"
+            # If exact matching is weak, compare the complete marker phrase with
+            # transcript words using spelling + consonant-pattern similarity.
+            # This handles common Tanglish variations such as Head/heddu and
+            # solluvom/solvohm without guessing from a global percentage.
+            fuzzy_match = fuzzy_anchor_alignment(spec["anchor_text"])
+            if fuzzy_match:
+                _, _, fuzzy_words, _ = fuzzy_match
+                candidates = [(anchor, fuzzy_words[0][1])]
+                alignment_method = "phonetic_sentence_match"
+            else:
+                # A single shared word (for example "list") is not a reliable
+                # anchor: it can match an earlier intro instead of the marked
+                # hook. Preserve sequence order only as a last resort.
+                expected_position = round(
+                    (anchor / max(1, len(script_tokens))) * max(0, len(transcript_tokens) - 1)
+                )
+                local_candidates = [
+                    (idx, script_to_transcript[idx])
+                    for idx in range(max(0, anchor - 18), min(len(script_tokens), max(sentence_end, anchor + 1) + 18))
+                    if idx in script_to_transcript
+                ]
+                if len(candidates) == 1 and local_candidates:
+                    candidates = local_candidates
+                    alignment_method = "sequence_order_match"
+                elif not candidates:
+                    alignment_method = "sequence_position_fallback"
         if candidates:
             script_idx, transcript_idx = min(
                 candidates,
@@ -1329,7 +1376,7 @@ def create_automatic_edit(project_id: str):
         "decision_count": len(items),
         "animation_scene_count": sum(1 for row in items if row["visual_mode"] == "animation_full"),
         "presenter_scene_count": sum(1 for row in items if row["visual_mode"] == "presenter"),
-        "method_note": "Explicit [animation N] markers in the saved script control which animation appears and when. The marked spoken sentence is aligned to Jesica's timestamped transcript; the animation starts at that phrase, plays once from its beginning, and returns to presenter footage when the animation ends or the next marker begins. Animation audio is used for diagnostics only; Jesica's narration remains the soundtrack."
+        "method_note": "Explicit [animation N] markers in the saved script control which animation appears and when. Script words are lowercased before tokenization, and weak exact matches are checked with transliteration-aware phrase matching before using sequence-position fallback. The animation starts at the matched spoken phrase, plays once from its beginning, and returns to presenter footage when the animation ends or the next marker begins. Animation audio is used for diagnostics only; Jesica's narration remains the soundtrack."
     }
     metadata["edit_plan"] = plan
     metadata.pop("rendered_file", None)
