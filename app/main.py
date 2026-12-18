@@ -505,6 +505,105 @@ def transcribe_presenter(file_items: list) -> dict:
     }
 
 
+def transcribe_animation_audio(file_items: list) -> dict:
+    """Transcribe animation voice-overs so their spoken content can anchor the visual timeline."""
+    try:
+        import av
+        from faster_whisper import WhisperModel
+
+        if not getattr(av, "_eraser_marks_open_compat", False):
+            _original_av_open = av.open
+
+            def _compatible_av_open(*args, **kwargs):
+                try:
+                    return _original_av_open(*args, **kwargs)
+                except TypeError as exc:
+                    if "metadata_errors" not in kwargs or "metadata_errors" not in str(exc):
+                        raise
+                    compatible_kwargs = dict(kwargs)
+                    compatible_kwargs.pop("metadata_errors", None)
+                    return _original_av_open(*args, **compatible_kwargs)
+
+            av.open = _compatible_av_open
+            av._eraser_marks_open_compat = True
+    except ImportError:
+        return {"available": False, "status": "not_installed", "message": "Faster-Whisper is not installed.", "segments": [], "clips": []}
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return {"available": False, "status": "ffmpeg_missing", "message": "FFmpeg is unavailable.", "segments": [], "clips": []}
+
+    model_name = os.getenv("ERASER_WHISPER_MODEL", "medium").strip() or "medium"
+    try:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4)
+    except Exception as exc:
+        return {"available": False, "status": "model_error", "message": f"Could not load Whisper model for animation audio: {str(exc)[:350]}", "segments": [], "clips": []}
+
+    prompt = (
+        "Transcribe the spoken voice-over in this educational coding animation. "
+        "Preserve the exact spoken English and Tamil-English Tanglish wording. "
+        "Keep technical terms such as node, head, null pointer, next pointer, treasure hunt, data structure."
+    )
+    all_segments, clip_reports = [], []
+    for index, item in enumerate(file_items, 1):
+        target = safe_project_file(item, "animation", index)
+        info = inspect_video(item, "animation", index)
+        duration = info.get("duration_seconds") or 0.0
+        report = {"clip_index": index, "file_name": info.get("file_name"), "duration_seconds": duration, "status": "pending", "segments": 0}
+        if not info.get("audio_present"):
+            report.update({"status": "no_audio", "message": "No audio track was found in this animation."})
+            clip_reports.append(report)
+            continue
+        with tempfile.TemporaryDirectory(prefix="eraser-animation-whisper-") as temp_dir:
+            wav_path = Path(temp_dir) / "animation_audio.wav"
+            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(target), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)]
+            try:
+                extraction = subprocess.run(command, capture_output=True, text=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                report.update({"status": "audio_extraction_timeout", "error": "Animation audio extraction exceeded 180 seconds."})
+                clip_reports.append(report)
+                continue
+            if extraction.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size == 0:
+                report.update({"status": "audio_extraction_failed", "error": (extraction.stderr or "No audio could be extracted.")[-350:]})
+                clip_reports.append(report)
+                continue
+            try:
+                segments, detected = model.transcribe(
+                    str(wav_path), beam_size=5, vad_filter=False, language=None,
+                    initial_prompt=prompt, condition_on_previous_text=False,
+                    temperature=0.0, compression_ratio_threshold=2.4,
+                    log_prob_threshold=-1.0, no_speech_threshold=0.6
+                )
+                for seg in segments:
+                    original_text = (seg.text or "").strip()
+                    if not original_text:
+                        continue
+                    text_value = romanize_tamil_transcript(original_text)
+                    all_segments.append({
+                        "clip_index": index, "clip_name": info.get("file_name"),
+                        "start_seconds": round(float(seg.start), 3),
+                        "end_seconds": round(float(seg.end), 3),
+                        "text": text_value, "original_text": original_text,
+                        "avg_logprob": round(float(getattr(seg, "avg_logprob", 0.0) or 0.0), 3)
+                    })
+                    report["segments"] += 1
+                report["language"] = getattr(detected, "language", None)
+                report["status"] = "transcribed" if report["segments"] else "no_speech_detected"
+            except Exception as exc:
+                report.update({"status": "transcription_error", "error": str(exc)[:350]})
+        clip_reports.append(report)
+
+    successful = sum(1 for row in clip_reports if row.get("status") == "transcribed")
+    return {
+        "available": True,
+        "status": "complete" if successful == len(clip_reports) and clip_reports else ("partial" if successful else "no_segments"),
+        "model": model_name, "device": "cpu / int8",
+        "clips": clip_reports, "segments": all_segments,
+        "transcript_text": "\\n".join(row["text"] for row in all_segments),
+        "message": f"Transcribed animation voice-over in {successful} of {len(clip_reports)} clips. This transcript is used for timing alignment; animation audio is not mixed into the final Reel."
+    }
+
+
 @app.post("/api/projects/{project_id}/transcription/edits")
 def save_transcription_edits(project_id: str, payload: dict):
     """Persist user-reviewed transcript wording without changing source audio or timestamps."""
@@ -549,21 +648,34 @@ def analyse_project(project_id: str):
     if not reference:
         raise HTTPException(status_code=400, detail="This project has no reference video.")
     presenter = files.get("presenter") or []
+    animation = files.get("animation") or []
     if isinstance(presenter, (dict, str)):
         presenter = [presenter]
+    if isinstance(animation, (dict, str)):
+        animation = [animation]
     if not isinstance(presenter, list):
         presenter = []
+    if not isinstance(animation, list):
+        animation = []
     if not presenter:
         raise HTTPException(status_code=400, detail="This project has no presenter clips.")
 
     style = analyse_reference(reference)
-    existing_transcript = ((metadata.get("analysis") or {}).get("transcription") or {})
-    # Reuse the saved timestamped transcript on a reference-only re-analysis.
-    # This avoids needlessly running the large local Whisper model again.
+    existing_analysis = metadata.get("analysis") or {}
+    existing_transcript = existing_analysis.get("transcription") or {}
+    existing_animation_transcript = existing_analysis.get("animation_transcription") or {}
+    # Reuse completed transcripts on reference-only re-analysis. Animation audio is
+    # transcribed separately so its spoken content can anchor exact visual timing.
     transcript = existing_transcript if existing_transcript.get("segments") else transcribe_presenter(presenter)
+    animation_transcript = (
+        existing_animation_transcript
+        if existing_animation_transcript.get("segments") or existing_animation_transcript.get("status") == "no_segments"
+        else transcribe_animation_audio(animation)
+    )
     analysis = {
         "reference_style": style,
         "transcription": transcript,
+        "animation_transcription": animation_transcript,
         "created_at_note": "Generated locally on this computer.",
         "status": "complete" if transcript.get("available") and transcript.get("status") == "complete" else "reference_analysed_transcription_pending"
     }
@@ -879,12 +991,80 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
     return chain + "[v]"
 
 
+
+
+def _timed_alignment_tokens(segments: list) -> list:
+    """Return normalized content words with approximate word-center timestamps."""
+    stop = {"the", "and", "for", "with", "from", "this", "that", "you", "your", "are", "was", "were", "have", "has", "into", "then", "than", "but", "can", "will", "just", "like", "what", "when", "where", "how"}
+    result = []
+    for segment in segments:
+        words = [w.lower() for w in re.findall(r"[a-z0-9]+", str(segment.get("text") or "")) if len(w) > 2 and w.lower() not in stop]
+        if not words:
+            continue
+        start = float(segment.get("start_seconds") or 0)
+        end = float(segment.get("end_seconds") or start)
+        span = max(0.0, end - start)
+        for index, word in enumerate(words):
+            result.append((word, start + span * ((index + 0.5) / len(words))))
+    return result
+
+
+def _align_animation_audio(presenter_segments: list, animation_segments: list) -> dict:
+    """Align two independently transcribed voice-overs using matching word sequences."""
+    from difflib import SequenceMatcher
+    presenter_tokens = _timed_alignment_tokens(presenter_segments)
+    animation_tokens = _timed_alignment_tokens(animation_segments)
+    if len(presenter_tokens) < 3 or len(animation_tokens) < 3:
+        return {"aligned": False, "reason": "Not enough clear spoken words in both tracks."}
+
+    matcher = SequenceMatcher(
+        None, [row[0] for row in animation_tokens],
+        [row[0] for row in presenter_tokens], autojunk=False
+    )
+    offsets = []
+    matched = 0
+    for block in matcher.get_matching_blocks():
+        if block.size < 2:
+            continue
+        matched += block.size
+        for step in range(block.size):
+            a_time = animation_tokens[block.a + step][1]
+            p_time = presenter_tokens[block.b + step][1]
+            offsets.append((p_time - a_time, block.size))
+    if not offsets:
+        return {"aligned": False, "reason": "The animation voice-over did not share a reliable phrase with the presenter narration."}
+
+    # Weight repeated word matches from longer common phrases, then use a robust
+    # median so one repeated technical term cannot shift the whole animation.
+    expanded = []
+    for offset, weight in offsets:
+        expanded.extend([offset] * min(weight, 8))
+    offset = statistics.median(expanded)
+    deviations = [abs(value - offset) for value, _ in offsets]
+    spread = statistics.median(deviations) if deviations else 99
+    confidence = min(1.0, matched / max(4, min(len(presenter_tokens), len(animation_tokens))))
+    if matched < 3 or spread > 2.25 or confidence < 0.12:
+        return {
+            "aligned": False, "reason": "Word overlap was too weak or inconsistent for a safe automatic sync.",
+            "matched_words": matched, "confidence": round(confidence, 3), "offset_spread_seconds": round(spread, 3)
+        }
+    return {
+        "aligned": True, "presenter_start_seconds": round(offset, 3),
+        "matched_words": matched, "confidence": round(confidence, 3),
+        "offset_spread_seconds": round(spread, 3),
+        "reason": "Animation voice-over phrases were matched to the presenter narration."
+    }
+
 @app.post("/api/projects/{project_id}/auto-edit")
 def create_automatic_edit(project_id: str):
-    """Build a reference-guided sequence using speech timing and the confirmed upload-order pairings."""
+    """Create an audio-aligned edit plan using both presenter and animation voice-overs."""
     metadata_path, metadata = load_project(project_id)
-    segments = ((metadata.get("analysis") or {}).get("transcription") or {}).get("segments") or []
-    if not segments:
+    analysis = metadata.get("analysis") or {}
+    presenter_transcript = analysis.get("transcription") or {}
+    presenter_segments = presenter_transcript.get("segments") or []
+    animation_transcript = analysis.get("animation_transcription") or {}
+    animation_segments = animation_transcript.get("segments") or []
+    if not presenter_segments:
         raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the editor has timestamped speech.")
 
     presenter = metadata.get("files", {}).get("presenter") or []
@@ -898,152 +1078,157 @@ def create_automatic_edit(project_id: str):
     p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
     a_order = order.get("animation") or list(range(1, len(animation) + 1))
     p_position = {original: position for position, original in enumerate(p_order, 1)}
+    inspection = metadata.get("inspection") or {}
+    animation_duration_by_index = {
+        index: float(row.get("duration_seconds") or 0)
+        for index, row in enumerate(inspection.get("animation") or [], 1) if row.get("ok")
+    }
+    animation_segments_by_index = {}
+    for row in animation_segments:
+        animation_segments_by_index.setdefault(int(row.get("clip_index") or 1), []).append(row)
 
-    # Group speech by presenter clip so each ordered presenter clip stays paired
-    # with the animation at the same confirmed upload-order position.
     grouped = {}
-    for segment in segments:
-        original_index = int(segment.get("clip_index") or 1)
-        grouped.setdefault(original_index, []).append(segment)
+    for segment in presenter_segments:
+        grouped.setdefault(int(segment.get("clip_index") or 1), []).append(segment)
 
     items = []
-    # Select visuals at the start of an illustrative analogy/example, not merely
-    # because a technical term (e.g. head, null or pointer) appears in the speech.
     illustration_terms = {
         "imagine", "suppose", "example", "consider", "picture", "visualise",
         "visualize", "pretend", "scenario", "analogy", "treasure", "hunt"
     }
-    animation_uses_by_clip = {}
-    animation_playhead_by_index = {}
-    inspection = metadata.get("inspection") or {}
-    presenter_duration_by_index = {
-        index: float(row.get("duration_seconds") or 0)
-        for index, row in enumerate(inspection.get("presenter") or [], 1)
-        if row.get("ok")
-    }
-    animation_duration_by_index = {
-        index: float(row.get("duration_seconds") or 0)
-        for index, row in enumerate(inspection.get("animation") or [], 1)
-        if row.get("ok")
-    }
-
+    alignment_reports = []
     for original_index in sorted(grouped, key=lambda value: p_position.get(value, value)):
-        clip_segments = grouped[original_index]
+        clip_segments = sorted(grouped[original_index], key=lambda row: float(row.get("start_seconds") or 0))
         position = p_position.get(original_index, original_index)
         presenter_info = normalize_file_info(presenter[original_index - 1], "presenter", original_index)
+        animation_original_index = a_order[position - 1] if position <= len(a_order) else None
         animation_info = (
-            normalize_file_info(animation[a_order[position - 1] - 1], "animation", position)
-            if position <= len(a_order) and a_order[position - 1] <= len(animation)
-            else {}
+            normalize_file_info(animation[animation_original_index - 1], "animation", animation_original_index)
+            if animation_original_index and animation_original_index <= len(animation) else {}
         )
-        count = len(clip_segments)
+        animation_name = (
+            animation_info.get("original_name") or animation_info.get("stored_name")
+            if animation_info else None
+        )
+        paired_animation_segments = animation_segments_by_index.get(animation_original_index, []) if animation_original_index else []
+        animation_duration = animation_duration_by_index.get(animation_original_index, 0.0) if animation_original_index else 0.0
+        alignment = _align_animation_audio(clip_segments, paired_animation_segments) if paired_animation_segments else {
+            "aligned": False, "reason": "No animation voice-over transcript was available."
+        }
+        alignment_start = alignment.get("presenter_start_seconds") if alignment.get("aligned") else None
 
-        for local_index, segment in enumerate(clip_segments):
+        # Fallback only when audio matching cannot establish a reliable offset:
+        # begin at an explicit analogy/example phrase, never at a late technical term.
+        if alignment_start is None and animation_name:
+            for segment in clip_segments:
+                words = set(re.findall(r"[a-z0-9]+", str(segment.get("text") or "").lower()))
+                cue = bool(words & illustration_terms)
+                if cue and len(words) >= 3:
+                    alignment_start = float(segment.get("start_seconds") or 0)
+                    alignment = {
+                        "aligned": False, "fallback": True,
+                        "presenter_start_seconds": round(alignment_start, 3),
+                        "reason": "No reliable voice-over match; using the spoken analogy start as a fallback."
+                    }
+                    break
+
+        alignment_end = (
+            alignment_start + animation_duration
+            if alignment_start is not None and animation_duration > 0 else None
+        )
+        alignment_reports.append({
+            "presenter_order": position,
+            "presenter_file": presenter_info.get("original_name"),
+            "animation_file": animation_name,
+            **alignment
+        })
+
+        for segment in clip_segments:
             speech = str(segment.get("text") or "").strip()
             words = set(re.findall(r"[a-z0-9]+", speech.lower()))
-            speech_lower = speech.lower()
-            has_illustration_cue = bool(words & illustration_terms)
-            treasure_hunt_cue = "treasure" in words and "hunt" in words
-            explicit_analogy_cue = any(term in words for term in (
-                "imagine", "suppose", "example", "pretend", "scenario",
-                "analogy", "picture", "visualise", "visualize"
-            ))
-            animation_name = (
-                animation_info.get("original_name") or animation_info.get("stored_name")
-                if animation_info else None
-            )
-
-            # Only switch to the paired animation when narration actually starts
-            # an analogy/example. Technical vocabulary alone is not a visual cue:
-            # otherwise an unrelated animation can appear during "head/null pointer".
-            used_count = animation_uses_by_clip.get(original_index, 0)
-            use_animation = (
-                bool(animation_info)
-                and used_count < 2
-                and (explicit_analogy_cue or treasure_hunt_cue)
-                and len(words) >= 3
-            )
-            if use_animation:
-                animation_uses_by_clip[original_index] = used_count + 1
-            callout = ""
-            if "head" in words and "next" in words:
-                callout = "HEAD  →  NODE  →  NEXT"
-            elif "root" in words and ("parent" in words or "child" in words):
-                callout = "ROOT  →  PARENT  →  CHILD"
-            elif "left" in words and "right" in words and ("tree" in words or "child" in words or "smaller" in words):
-                callout = "LEFT: SMALLER     RIGHT: LARGER"
-            elif "stack" in words and ("push" in words or "pop" in words):
-                callout = "PUSH  ↕  POP"
-            elif "queue" in words and ("front" in words or "rear" in words):
-                callout = "FRONT  →  REAR"
-            elif "array" in words and ("index" in words or "element" in words):
-                callout = "INDEX  →  ELEMENT"
-            elif "node" in words and ("address" in words or "pointer" in words):
-                callout = "DATA  +  NEXT ADDRESS"
-            elif concept_hit:
-                cue = next((term.upper() for term in (
-                    "array", "linked", "stack", "queue", "tree", "graph",
-                    "node", "pointer", "index", "root", "element"
-                ) if term in words), "")
-                callout = cue
-
             source_in = float(segment.get("start_seconds") or 0)
-            presenter_duration = presenter_duration_by_index.get(original_index, 0.0)
-            paired_animation_index = a_order[position - 1] if animation_name else None
-            animation_duration = animation_duration_by_index.get(paired_animation_index, 0.0) if paired_animation_index else 0.0
-            # Start the paired visual at its opening frame when its matching
-            # analogy begins. If a second adjacent illustration segment uses it,
-            # continue from the previous animation playhead rather than seeking by
-            # the presenter's unrelated source timestamp.
-            animation_seek = (
-                min(animation_playhead_by_index.get(paired_animation_index, 0.0), max(0.0, animation_duration - 0.08))
-                if animation_duration > 0 and paired_animation_index else 0.0
-            )
-            if use_animation and paired_animation_index and animation_duration > 0:
-                animation_playhead_by_index[paired_animation_index] = (
-                    animation_seek + max(0.0, float(segment.get("end_seconds") or source_in) - source_in)
-                )
+            source_out = float(segment.get("end_seconds") or source_in)
+            if source_out - source_in < 0.12:
+                continue
 
-            items.append({
-                "segment_index": len(items),
-                "clip_index": original_index,
-                "presenter_order": position,
-                "presenter_file": presenter_info.get("original_name"),
-                "source_in": source_in,
-                "source_out": float(segment.get("end_seconds") or source_in),
-                "speech_text": speech,
-                "animation_file": animation_name,
-                "animation_original_index": paired_animation_index,
-                "animation_seek_seconds": round(animation_seek, 3),
-                "visual_mode": "animation_full" if use_animation else "presenter",
-                "callout": callout,
-                "transition": "dissolve",
-                "decision_reason": (
-                    "Paired animation starts with the spoken analogy/example cue; playback begins at the animation's opening frame."
-                    if use_animation else
-                    "Presenter retained because this segment does not begin a clear analogy/example cue; technical terms alone do not trigger an unrelated animation."
+            # Split at the aligned animation boundaries. This lets the animation
+            # enter/leave at the actual matched phrase rather than a whole Whisper
+            # segment early or late.
+            boundaries = [source_in, source_out]
+            if alignment_start is not None and source_in < alignment_start < source_out:
+                boundaries.append(alignment_start)
+            if alignment_end is not None and source_in < alignment_end < source_out:
+                boundaries.append(alignment_end)
+            boundaries = sorted(set(boundaries))
+            for piece_start, piece_end in zip(boundaries, boundaries[1:]):
+                if piece_end - piece_start < 0.10:
+                    continue
+                use_animation = bool(
+                    animation_name and alignment_start is not None and alignment_end is not None
+                    and piece_start >= alignment_start - 0.04
+                    and piece_end <= alignment_end + 0.04
+                    and piece_start - alignment_start < animation_duration
                 )
-            })
+                animation_seek = max(0.0, piece_start - alignment_start) if use_animation else 0.0
 
-    reference_style = ((metadata.get("analysis") or {}).get("reference_style") or {})
-    blueprint = reference_style.get("editing_blueprint") or {}
+                callout = ""
+                if "head" in words and ("null" in words or "pointer" in words):
+                    callout = "HEAD  →  NODE  →  NULL"
+                elif "head" in words and "next" in words:
+                    callout = "HEAD  →  NODE  →  NEXT"
+                elif "root" in words and ("parent" in words or "child" in words):
+                    callout = "ROOT  →  PARENT  →  CHILD"
+                elif "left" in words and "right" in words and ("tree" in words or "child" in words or "smaller" in words):
+                    callout = "LEFT: SMALLER     RIGHT: LARGER"
+                elif "stack" in words and ("push" in words or "pop" in words):
+                    callout = "PUSH  ↕  POP"
+                elif "queue" in words and ("front" in words or "rear" in words):
+                    callout = "FRONT  →  REAR"
+                elif "array" in words and ("index" in words or "element" in words):
+                    callout = "INDEX  →  ELEMENT"
+                elif "node" in words and ("address" in words or "pointer" in words):
+                    callout = "DATA  +  NEXT ADDRESS"
+
+                items.append({
+                    "segment_index": len(items),
+                    "clip_index": original_index,
+                    "presenter_order": position,
+                    "presenter_file": presenter_info.get("original_name"),
+                    "source_in": round(piece_start, 3),
+                    "source_out": round(piece_end, 3),
+                    "speech_text": speech,
+                    "animation_file": animation_name,
+                    "animation_original_index": animation_original_index,
+                    "animation_seek_seconds": round(animation_seek, 3),
+                    "visual_mode": "animation_full" if use_animation else "presenter",
+                    "callout": callout,
+                    "transition": "dissolve",
+                    "decision_reason": (
+                        "Animation voice-over is synchronised to the matching presenter phrase."
+                        if use_animation and alignment.get("aligned") else
+                        "Paired animation begins at the spoken analogy cue because audio matching was unavailable."
+                        if use_animation else
+                        "Presenter retained; no aligned animation audio interval covers this narration."
+                    )
+                })
+
+    blueprint = ((analysis.get("reference_style") or {}).get("editing_blueprint") or {})
     plan = {
-        "items": items,
-        "saved": True,
-        "automatic": True,
-        "created_by": "reference-guided local editing rules",
+        "items": items, "saved": True, "automatic": True,
+        "created_by": "dual-audio aligned reference-guided editor",
         "reference_blueprint": blueprint,
-        "method_note": "The edit follows the saved Agnel John reference profile. Paired animations are triggered by the start of spoken analogies/examples (including explicit treasure-hunt wording), not by technical vocabulary alone. Each selected animation starts at its opening frame and continues its playhead if the next illustration segment uses it. Pairing still follows upload order; animation-frame meaning is not yet independently recognized.",
+        "animation_alignment": alignment_reports,
         "decision_count": len(items),
-        "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full"),
-        "presenter_scene_count": sum(1 for item in items if item["visual_mode"] == "presenter")
+        "animation_scene_count": sum(1 for row in items if row["visual_mode"] == "animation_full"),
+        "presenter_scene_count": sum(1 for row in items if row["visual_mode"] == "presenter"),
+        "method_note": "Presenter narration remains the final soundtrack. Animation voice-overs are independently transcribed and matched against presenter speech to estimate the exact start offset; animation frames then follow that matched timeline without looping. If a reliable audio match is unavailable, the editor falls back to an explicit analogy/example cue."
     }
     metadata["edit_plan"] = plan
     metadata.pop("rendered_file", None)
     metadata["render_status"] = "plan_ready"
-    metadata["next_step"] = "Reference-guided edit decisions are ready. Render the Reel to apply portrait framing, captions, concept callouts and smooth transitions."
+    metadata["next_step"] = "Audio-aligned edit plan is ready. Render the Reel to apply the matched animation timing."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    return {"project_id": project_id, "edit_plan": plan, "message": f"Reference-guided edit plan created for {len(items)} speech segments."}
+    return {"project_id": project_id, "edit_plan": plan, "message": f"Audio-aligned edit plan created for {len(items)} speech segments."}
 
 
 @app.post("/api/projects/{project_id}/render")
@@ -1112,7 +1297,7 @@ def render_project_reel(project_id: str):
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{source_in:.3f}", "-i", str(presenter_path)]
             if use_animation and animation_path:
                 animation_seek = max(0.0, float(item.get("animation_seek_seconds") or 0))
-                command += ["-stream_loop", "1", "-ss", f"{animation_seek:.3f}", "-i", str(animation_path)]
+                command += ["-ss", f"{animation_seek:.3f}", "-i", str(animation_path)]
                 video_label = "1"
             else:
                 video_label = "0"
