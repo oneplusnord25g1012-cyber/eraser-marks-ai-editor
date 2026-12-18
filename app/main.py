@@ -864,8 +864,8 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
     if callout_file and callout_file.is_file() and callout_file.read_text(encoding="utf-8").strip():
         chain += (
             f",drawtext{font}:textfile='{_filter_path(callout_file)}':reload=0:"
-            "fontcolor=white:fontsize=27:x=(w-text_w)/2:y=105:"
-            "box=1:boxcolor=black@0.48:boxborderw=12"
+            "fontcolor=0xFFE16B:fontsize=31:x=(w-text_w)/2:y=105:"
+            "box=1:boxcolor=black@0.56:boxborderw=14"
         )
     return chain + "[v]"
 
@@ -1033,6 +1033,7 @@ def render_project_reel(project_id: str):
     font_file = Path("C:/Windows/Fonts/arial.ttf")
     temp_root = Path(tempfile.mkdtemp(prefix="render_", dir=str(render_root)))
     rendered_segments = []
+    rendered_modes = []
     durations = []
     try:
         for number, item in enumerate(items, 1):
@@ -1083,6 +1084,7 @@ def render_project_reel(project_id: str):
             if result.returncode != 0 or not segment_path.exists():
                 raise HTTPException(status_code=500, detail=f"Could not render scene {number}: {(result.stderr or 'FFmpeg failed')[-900:]}")
             rendered_segments.append(segment_path)
+            rendered_modes.append("animation_full" if use_animation else "presenter")
             durations.append(duration)
         if not rendered_segments:
             raise HTTPException(status_code=400, detail="No usable speech segments were found in the edit plan.")
@@ -1100,7 +1102,11 @@ def render_project_reel(project_id: str):
             for index in range(1, len(rendered_segments)):
                 next_v, next_a = f"vx{index}", f"ax{index}"
                 offset = max(0.0, elapsed - transition * index)
-                filters.append(f"[{current_v}][v{index}]xfade=transition=fade:duration={transition:.4f}:offset={offset:.4f}[{next_v}]")
+                # Mark presenter/animation switches with a brief white flash;
+                # use a soft dissolve for cuts within the same visual mode.
+                transition_name = "fadewhite" if rendered_modes[index] != rendered_modes[index - 1] else "fade"
+                transition_duration = min(0.12, transition)
+                filters.append(f"[{current_v}][v{index}]xfade=transition={transition_name}:duration={transition_duration:.4f}:offset={offset:.4f}[{next_v}]")
                 filters.append(f"[{current_a}][a{index}]acrossfade=d={transition:.4f}:c1=tri:c2=tri[{next_a}]")
                 current_v, current_a = next_v, next_a
                 elapsed += durations[index]
@@ -1124,7 +1130,7 @@ def render_project_reel(project_id: str):
             "duration_seconds_before_transitions": round(sum(durations), 2),
             "resolution": "720x1280",
             "frame_rate": 30,
-            "transitions": "short video dissolves with matching audio crossfades",
+            "transitions": "short dissolves between similar scenes; brief white-flash transitions when switching between presenter and paired animation, with matching audio crossfades",
             "captions": "Roman-script transcript captions"
         }
         metadata["next_step"] = "Reel rendered. Preview or download the MP4 below."
