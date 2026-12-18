@@ -1187,26 +1187,49 @@ def create_automatic_edit(project_id: str):
             if idx in script_to_transcript
         ]
         alignment_method = "sentence_match"
-        if not candidates:
-            # Whisper may phrase a word differently from the script. In that case,
-            # anchor to the nearest aligned word around this sentence, not to an
-            # arbitrary later occurrence of a technical term.
-            nearby = [
+        if len(candidates) < 2:
+            # A single shared word (for example "list") is not a reliable anchor:
+            # it can match an earlier intro instead of the marked hook. When the
+            # script and Whisper wording differ heavily, preserve sequence order
+            # and estimate the corresponding position across the ordered clips.
+            expected_position = round(
+                (anchor / max(1, len(script_tokens))) * max(0, len(transcript_tokens) - 1)
+            )
+            local_candidates = [
                 (idx, script_to_transcript[idx])
                 for idx in range(max(0, anchor - 18), min(len(script_tokens), max(sentence_end, anchor + 1) + 18))
                 if idx in script_to_transcript
             ]
-            if nearby:
-                candidates = [min(nearby, key=lambda pair: (abs(pair[0] - anchor), pair[0] < anchor))]
-                alignment_method = "nearest_local_match"
-        if not candidates:
-            marker_reports.append({
-                "animation_number": number, "anchor_text": spec["anchor_text"],
-                "status": "phrase_not_found",
-                "message": "No transcript word could be aligned near this marker's sentence. Check the script wording or transcript."
-            })
-            continue
-        script_idx, transcript_idx = candidates[0]
+            if len(candidates) == 1 and local_candidates:
+                candidates = local_candidates
+                alignment_method = "sequence_order_match"
+            elif not candidates:
+                alignment_method = "sequence_position_fallback"
+        if candidates:
+            script_idx, transcript_idx = min(
+                candidates,
+                key=lambda pair: (
+                    abs(pair[1] - expected_position) if alignment_method in {"sequence_order_match", "sequence_position_fallback"} else 0,
+                    abs(pair[0] - anchor),
+                    pair[0] < anchor
+                )
+            )
+        else:
+            # No lexical overlap at all: use the script's relative sequence position
+            # as a last-resort anchor, rather than silently dropping the animation.
+            if not transcript_tokens:
+                marker_reports.append({
+                    "animation_number": number, "anchor_text": spec["anchor_text"],
+                    "status": "phrase_not_found",
+                    "message": "No presenter transcript tokens are available for alignment."
+                })
+                continue
+            transcript_idx = min(
+                len(transcript_tokens) - 1,
+                max(0, round((anchor / max(1, len(script_tokens))) * (len(transcript_tokens) - 1)))
+            )
+            script_idx = anchor
+            alignment_method = "sequence_position_fallback"
         timing = transcript_tokens[transcript_idx]
         original_animation_index = animation_index_by_label.get(number)
         if original_animation_index is None:
