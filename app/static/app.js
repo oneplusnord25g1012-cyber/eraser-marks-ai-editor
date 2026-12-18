@@ -19,7 +19,8 @@ function renderAnalysis(p){
   const cuts=(s.cut_timestamps_seconds||[]).slice(0,24).map(x=>`${Number(x).toFixed(1)}s`).join(", ");
   const transcript=(t.transcript_text||"").trim();
   const clipRows=(t.clips||[]).map(c=>{
-    const details=[c.language?`Language: ${c.language}${c.language_probability? ` (${Math.round(c.language_probability*100)}%)`: ""}`: "",`Segments: ${c.segments??0}`,c.error||c.message||""].filter(Boolean).join(" · ");
+    const quality=c.average_log_probability!==undefined?`Avg log-prob: ${c.average_log_probability} · Low-confidence segments: ${c.low_confidence_segments??0}`:"";
+    const details=[c.language?`Language: ${c.language}${c.language_probability? ` (${Math.round(c.language_probability*100)}%)`: ""}`: "",`Segments: ${c.segments??0}`,quality,c.error||c.message||""].filter(Boolean).join(" · ");
     return `<li><b>${escapeHtml(c.file_name||`Clip ${c.clip_index}`)}</b> — ${escapeHtml(c.status||"unknown")}<small>${escapeHtml(details)}</small></li>`;
   }).join("");
   const summary=t.message||`${t.segments?.length||0} timestamped speech segments · ${t.model||""} model · ${t.device||""}`;
