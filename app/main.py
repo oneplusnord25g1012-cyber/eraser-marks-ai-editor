@@ -1082,6 +1082,15 @@ def create_automatic_edit(project_id: str):
     animation_rows = inspection.get("animation") or []
     p_duration = {i: float(row.get("duration_seconds") or 0) for i, row in enumerate(presenter_rows, 1) if row.get("ok")}
     a_duration = {i: float(row.get("duration_seconds") or 0) for i, row in enumerate(animation_rows, 1) if row.get("ok")}
+    # Prefer the explicit number in filenames such as "Animation Video 2.mp4".
+    # If filenames are not numbered, fall back to the user's confirmed clip order.
+    animation_index_by_label = {}
+    for original_index, animation_item in enumerate(animation, 1):
+        animation_info_for_label = normalize_file_info(animation_item, "animation", original_index)
+        animation_label = animation_info_for_label.get("original_name") or animation_info_for_label.get("stored_name") or ""
+        label_match = re.search(r"\banimation(?:\s+video)?\s*[_-]?\s*(\d+)\b", animation_label, re.IGNORECASE)
+        if label_match:
+            animation_index_by_label[int(label_match.group(1))] = original_index
 
     def words(value):
         return [w.lower() for w in re.findall(r"[a-z0-9]+", str(value or ""))]
@@ -1184,7 +1193,16 @@ def create_automatic_edit(project_id: str):
             continue
         script_idx, transcript_idx = candidates[0]
         timing = transcript_tokens[transcript_idx]
-        original_animation_index = a_order[number - 1]
+        original_animation_index = animation_index_by_label.get(number)
+        if original_animation_index is None:
+            if number > len(a_order):
+                marker_reports.append({
+                    "animation_number": number, "anchor_text": spec["anchor_text"],
+                    "status": "invalid_animation_number",
+                    "message": f"Animation {number} is not present by filename or in the confirmed animation order."
+                })
+                continue
+            original_animation_index = a_order[number - 1]
         animation_info = normalize_file_info(animation[original_animation_index - 1], "animation", original_animation_index)
         animation_name = animation_info.get("original_name") or animation_info.get("stored_name")
         duration = a_duration.get(original_animation_index, 0.0)
