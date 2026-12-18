@@ -40,6 +40,14 @@ function renderAnimationMatchResults(p){
   return '<div class="animation-match-list">'+rows+'</div><p class="hint">'+escapeHtml(review.method_note||"")+'</p>';
 }
 
+
+function renderScriptWorkspace(p){
+ if(p.project_id!=="779f9d07")return "";
+ const pairs=p.script_pairings||[];
+ const rows=pairs.map(pair=>'<div class="script-pair"><b>Order '+pair.order+'</b><span>'+escapeHtml(pair.presenter||"No presenter clip")+'</span><span>↔</span><span>'+escapeHtml(pair.animation||"No animation clip")+'</span></div>').join("");
+ return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Clip 1 pairs with clip 1, clip 2 with clip 2, and so on. This order is treated as your instruction, not guessed from filenames.</p><textarea class="project-script" rows="10" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbers if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+'</section>';
+}
+
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
   const rows=[];
@@ -56,11 +64,12 @@ async function loadProjects(){
     const c=p.counts||{};
     const summary=`${c.presenter_clips ?? 1} presenter clip(s) · ${c.animation_clips ?? 1} animation clip(s) · 1 reference`;
     const inspected=Boolean(p.inspection);
-    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}${p.project_id==="779f9d07"&&p.analysis?'<div class="animation-review"><button class="animation-preview-btn" data-project="779f9d07" data-descriptions="${escapeHtml(JSON.stringify(p.analysis.animation_review?.clips?.map(c=>c.description)||[]))}">Review animation visuals & match transcript</button><div class="animation-preview-panel"></div></div>':""}${p.project_id==="779f9d07"?renderAnimationMatchResults(p):""}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
+    return `<div class="project"><div class="project-head"><strong>Project ${escapeHtml(p.project_id)}</strong><span class="status-tag">${escapeHtml(p.status||"uploaded")}</span></div><span class="hint">${summary}</span><p>${escapeHtml(p.instruction||"No editing instruction supplied.")}</p><button class="inspect-btn" data-project="${escapeHtml(p.project_id)}">${inspected?"Run inspection again":"Inspect media"}</button>${renderScriptWorkspace(p)}${renderInspection(p)}${p.inspection?`<button class="analyse-btn" data-project="${escapeHtml(p.project_id)}">${p.analysis?"Analyse again":"Analyse reference + transcribe speech"}</button>`:""}${renderAnalysis(p)}${p.project_id==="779f9d07"&&p.analysis?'<div class="animation-review"><button class="animation-preview-btn" data-project="779f9d07" data-descriptions="${escapeHtml(JSON.stringify(p.analysis.animation_review?.clips?.map(c=>c.description)||[]))}">Review animation visuals & match transcript</button><div class="animation-preview-panel"></div></div>':""}${p.project_id==="779f9d07"?renderAnimationMatchResults(p):""}<p class="hint next-step">${escapeHtml(p.next_step||"")}</p></div>`;
   }).join("");
   projectsEl.querySelectorAll(".inspect-btn").forEach(btn=>btn.addEventListener("click",()=>inspectProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".save-transcript-btn").forEach(btn=>btn.addEventListener("click",()=>saveTranscriptEdits(btn)));
+  projectsEl.querySelectorAll(".save-script-btn").forEach(btn=>btn.addEventListener("click",()=>saveProjectScript(btn)));
   projectsEl.querySelectorAll(".animation-preview-btn").forEach(btn=>btn.addEventListener("click",()=>loadAnimationPreviews(btn)));
 }
 async function readApiResponse(response){
@@ -70,6 +79,14 @@ async function readApiResponse(response){
   if(!response.ok)throw new Error(data.detail||`Request failed (HTTP ${response.status})`);
   return data;
 }
+
+async function saveProjectScript(btn){
+ const panel=btn.closest(".script-workspace"), status=panel.querySelector(".script-save-status"), script=panel.querySelector(".project-script").value;
+ btn.disabled=true;btn.textContent="Saving script…";status.textContent="";
+ try{const response=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/script",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({script})});const data=await readApiResponse(response);status.textContent=data.message;await loadProjects();}
+ catch(error){status.textContent="Could not save: "+error.message;btn.disabled=false;btn.textContent="Retry saving script";}
+}
+
 async function saveTranscriptEdits(btn){
   const editor=btn.closest(".transcript-editor");
   const status=editor.querySelector(".save-status");
