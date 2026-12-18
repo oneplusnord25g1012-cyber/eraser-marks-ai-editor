@@ -1039,8 +1039,15 @@ def render_project_reel(project_id: str):
     audio_by_index = {i: bool(row.get("audio_present")) for i, row in enumerate(presenter_inspection, 1)}
     render_root = BASE / "renders" / project_id
     render_root.mkdir(parents=True, exist_ok=True)
-    font_file = Path("C:/Windows/Fonts/arial.ttf")
+    system_font = Path("C:/Windows/Fonts/arial.ttf")
     temp_root = Path(tempfile.mkdtemp(prefix="render_", dir=str(render_root)))
+    # Keep drawtext font paths relative; Windows drive-letter colons are fragile
+    # inside FFmpeg filter expressions.
+    font_file = temp_root / "arial.ttf"
+    if system_font.is_file():
+        shutil.copy2(system_font, font_file)
+    else:
+        font_file = None
     rendered_segments = []
     rendered_modes = []
     durations = []
