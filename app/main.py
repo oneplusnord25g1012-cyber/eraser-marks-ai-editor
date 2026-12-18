@@ -1130,7 +1130,8 @@ def create_automatic_edit(project_id: str):
         marker_specs.append({
             "animation_number": animation_number,
             "anchor_text": anchor_text,
-            "script_token_index": anchor_index
+            "script_token_index": anchor_index,
+            "sentence_end_token_index": anchor_index + len(words(anchor_text))
         })
 
     # Flatten presenter words in the confirmed clip order and preserve their local timestamps.
@@ -1177,24 +1178,32 @@ def create_automatic_edit(project_id: str):
             })
             continue
         anchor = spec["script_token_index"]
-        # Prefer a match inside the marked sentence; allow a short look-ahead when
-        # Whisper omitted a word, but do not jump to an unrelated late technical term.
+        sentence_end = spec.get("sentence_end_token_index", anchor)
+        # First search the complete sentence associated with this marker. The old
+        # fixed 12-word window missed valid markers in longer Tanglish sentences.
         candidates = [
             (idx, script_to_transcript[idx])
-            for idx in range(anchor, min(len(script_tokens), anchor + max(12, len(words(spec["anchor_text"])) + 5)))
+            for idx in range(anchor, min(len(script_tokens), sentence_end))
             if idx in script_to_transcript
         ]
+        alignment_method = "sentence_match"
         if not candidates:
-            candidates = [
+            # Whisper may phrase a word differently from the script. In that case,
+            # anchor to the nearest aligned word around this sentence, not to an
+            # arbitrary later occurrence of a technical term.
+            nearby = [
                 (idx, script_to_transcript[idx])
-                for idx in range(max(0, anchor - 8), anchor)
+                for idx in range(max(0, anchor - 18), min(len(script_tokens), max(sentence_end, anchor + 1) + 18))
                 if idx in script_to_transcript
             ]
+            if nearby:
+                candidates = [min(nearby, key=lambda pair: (abs(pair[0] - anchor), pair[0] < anchor))]
+                alignment_method = "nearest_local_match"
         if not candidates:
             marker_reports.append({
                 "animation_number": number, "anchor_text": spec["anchor_text"],
                 "status": "phrase_not_found",
-                "message": "The marked script phrase could not be located confidently in the presenter transcript."
+                "message": "No transcript word could be aligned near this marker's sentence. Check the script wording or transcript."
             })
             continue
         script_idx, transcript_idx = candidates[0]
@@ -1221,7 +1230,8 @@ def create_automatic_edit(project_id: str):
             "duration_seconds": duration,
             "anchor_text": spec["anchor_text"],
             "matched_script_word": script_tokens[script_idx],
-            "matched_transcript_word": timing["word"]
+            "matched_transcript_word": timing["word"],
+            "alignment_method": alignment_method
         }
         marker_events.append(event)
         marker_reports.append({**event, "status": "matched"})
