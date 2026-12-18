@@ -493,6 +493,40 @@ def transcribe_presenter(file_items: list) -> dict:
     }
 
 
+@app.post("/api/projects/{project_id}/transcription/edits")
+def save_transcription_edits(project_id: str, payload: dict):
+    """Persist user-reviewed transcript wording without changing source audio or timestamps."""
+    metadata_path, metadata = load_project(project_id)
+    analysis = metadata.get("analysis") or {}
+    transcription = analysis.get("transcription") or {}
+    segments = transcription.get("segments") or []
+    texts = payload.get("texts")
+    if not isinstance(texts, list) or len(texts) != len(segments):
+        raise HTTPException(status_code=400, detail="Submit one corrected text value for every transcript segment.")
+    for index, (segment, value) in enumerate(zip(segments, texts)):
+        if not isinstance(value, str):
+            raise HTTPException(status_code=400, detail=f"Transcript segment {index + 1} must be text.")
+        value = value.strip()
+        if not value:
+            raise HTTPException(status_code=400, detail=f"Transcript segment {index + 1} cannot be empty.")
+        if len(value) > 1200:
+            raise HTTPException(status_code=400, detail=f"Transcript segment {index + 1} is too long.")
+        segment["text"] = value
+        segment["user_reviewed"] = True
+    transcription["transcript_text"] = "\\n".join(s.get("text", "") for s in segments)
+    transcription["reviewed_segment_count"] = len(segments)
+    analysis["transcription"] = transcription
+    metadata["analysis"] = analysis
+    metadata["next_step"] = "Transcript corrections saved. Review the remaining wording before semantic animation matching."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {
+        "project_id": project_id,
+        "saved_segments": len(segments),
+        "transcript_text": transcription["transcript_text"],
+        "message": "Transcript corrections saved locally."
+    }
+
+
 @app.post("/api/projects/{project_id}/analyse")
 def analyse_project(project_id: str):
     metadata_path, metadata = load_project(project_id)
