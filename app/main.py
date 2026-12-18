@@ -920,9 +920,15 @@ def create_automatic_edit(project_id: str):
     }
 
     animation_uses_by_clip = {}
-    animation_duration_by_name = {
-        (row.get("original_name") or row.get("stored_name")): float(row.get("duration_seconds") or 0)
-        for row in ((metadata.get("inspection") or {}).get("animation") or [])
+    inspection = metadata.get("inspection") or {}
+    presenter_duration_by_index = {
+        index: float(row.get("duration_seconds") or 0)
+        for index, row in enumerate(inspection.get("presenter") or [], 1)
+        if row.get("ok")
+    }
+    animation_duration_by_index = {
+        index: float(row.get("duration_seconds") or 0)
+        for index, row in enumerate(inspection.get("animation") or [], 1)
         if row.get("ok")
     }
 
@@ -983,16 +989,29 @@ def create_automatic_edit(project_id: str):
                 ) if term in words), "")
                 callout = cue
 
+            source_in = float(segment.get("start_seconds") or 0)
+            presenter_duration = presenter_duration_by_index.get(original_index, 0.0)
+            paired_animation_index = a_order[position - 1] if animation_name else None
+            animation_duration = animation_duration_by_index.get(paired_animation_index, 0.0) if paired_animation_index else 0.0
+            # Keep the paired animation moving along the same relative point as the
+            # presenter clip. Each transcript segment must not restart the animation
+            # at frame zero, or later narration will be paired with its opening visuals.
+            animation_seek = (
+                min(max(0.0, source_in / presenter_duration * animation_duration), max(0.0, animation_duration - 0.08))
+                if presenter_duration > 0 and animation_duration > 0 else 0.0
+            )
+
             items.append({
                 "segment_index": len(items),
                 "clip_index": original_index,
                 "presenter_order": position,
                 "presenter_file": presenter_info.get("original_name"),
-                "source_in": float(segment.get("start_seconds") or 0),
-                "source_out": float(segment.get("end_seconds") or segment.get("start_seconds") or 0),
+                "source_in": source_in,
+                "source_out": float(segment.get("end_seconds") or source_in),
                 "speech_text": speech,
                 "animation_file": animation_name,
-                "animation_original_index": a_order[position - 1] if animation_name else None,
+                "animation_original_index": paired_animation_index,
+                "animation_seek_seconds": round(animation_seek, 3),
                 "visual_mode": "animation_full" if use_animation else "presenter",
                 "callout": callout,
                 "transition": "dissolve",
@@ -1011,7 +1030,7 @@ def create_automatic_edit(project_id: str):
         "automatic": True,
         "created_by": "reference-guided local editing rules",
         "reference_blueprint": blueprint,
-        "method_note": "The edit follows the saved Agnel John reference profile: presenter-led openings and returns, paired full-screen animation during explanatory sections, concise concept callouts, portrait framing and short dissolves. Pairing follows the saved presenter/animation order. Local processing does not yet identify hand gestures or understand every animation frame, so it cannot promise gesture-triggered overlays.",
+        "method_note": "The edit follows the saved Agnel John reference profile. Paired animation playback is now time-aligned to the corresponding presenter's relative progress, so each selected speech segment does not restart the animation from frame zero. Pairing still follows the saved upload order; this local version does not yet semantically recognize every animation frame.",
         "decision_count": len(items),
         "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full"),
         "presenter_scene_count": sum(1 for item in items if item["visual_mode"] == "presenter")
@@ -1089,7 +1108,8 @@ def render_project_reel(project_id: str):
             callout_file.write_text(callout_text, encoding="utf-8")
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{source_in:.3f}", "-i", str(presenter_path)]
             if use_animation and animation_path:
-                command += ["-stream_loop", "1", "-i", str(animation_path)]
+                animation_seek = max(0.0, float(item.get("animation_seek_seconds") or 0))
+                command += ["-stream_loop", "1", "-ss", f"{animation_seek:.3f}", "-i", str(animation_path)]
                 video_label = "1"
             else:
                 video_label = "0"
