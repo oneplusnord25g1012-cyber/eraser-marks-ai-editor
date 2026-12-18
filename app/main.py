@@ -963,7 +963,7 @@ def _ass_timestamp(seconds: float) -> str:
 
 def _ass_escape(value: str) -> str:
     # Prevent transcript text from being interpreted as ASS override tags.
-    return str(value or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\\n", " ")
+    return str(value or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", " ")
 
 
 def _build_styled_ass(value: str, duration: float) -> str:
@@ -991,20 +991,20 @@ def _build_styled_ass(value: str, duration: float) -> str:
     weighted = [max(1, sum(max(1, len(re.sub(r"[^A-Za-z0-9]", "", w))) for w in chunk)) for chunk in chunks]
     total_weight = sum(weighted) or 1
     header = (
-        "[Script Info]\\n"
-        "ScriptType: v4.00+\\n"
-        "PlayResX: 720\\n"
-        "PlayResY: 1280\\n"
-        "WrapStyle: 2\\n"
-        "ScaledBorderAndShadow: yes\\n"
-        "YCbCr Matrix: TV.709\\n"
-        "[V4+ Styles]\\n"
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 720\n"
+        "PlayResY: 1280\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n"
+        "YCbCr Matrix: TV.709\n"
+        "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
-        "MarginR, MarginV, Encoding\\n"
-        "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,52,52,190,1\\n"
-        "[Events]\\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\\n"
+        "MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,52,52,190,1\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     events = []
     cursor = 0.08
@@ -1022,13 +1022,13 @@ def _build_styled_ass(value: str, duration: float) -> str:
             highlight_index = candidates[0][0]
         else:
             highlight_index = max(range(len(chunk)), key=lambda i: len(re.sub(r"[^A-Za-z0-9]", "", chunk[i])))
-        clean[highlight_index] = "{\\\\c&H006BE1FF&}" + clean[highlight_index] + "{\\\\c&H00FFFFFF&}"
-        caption = r"\\fad(90,90)" + " ".join(clean)
+        clean[highlight_index] = "{\\c&H006BE1FF&}" + clean[highlight_index] + "{\\c&H00FFFFFF&}"
+        caption = r"\fad(90,90)" + " ".join(clean)
         events.append(
             f"Dialogue: 0,{_ass_timestamp(cursor)},{_ass_timestamp(end)},Default,,0,0,0,,{caption}"
         )
         cursor = end
-    return header + "\\n".join(events) + "\\n"
+    return header + "\n".join(events) + "\n"
 
 
 def _filter_path(path: Path) -> str:
