@@ -369,9 +369,9 @@ def transcribe_presenter(file_items: list) -> dict:
             "segments": [], "clips": []
         }
 
-    # The small multilingual model is more suitable for Tamil-English code-switching.
-    # Override with ERASER_WHISPER_MODEL=base if memory is constrained.
-    model_name = os.getenv("ERASER_WHISPER_MODEL", "small").strip() or "small"
+    # Medium multilingual model is the quality-first default for Tamil-English speech.
+    # On memory-constrained machines, set ERASER_WHISPER_MODEL=small before starting the app.
+    model_name = os.getenv("ERASER_WHISPER_MODEL", "medium").strip() or "medium"
     try:
         model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4)
     except Exception as exc:
@@ -382,10 +382,10 @@ def transcribe_presenter(file_items: list) -> dict:
         }
 
     prompt = (
-        "Tamil and English mixed speech (Tanglish). Preserve spoken Tamil words as Tamil "
-        "or transliteration when appropriate. Keep programming and computer science terms "
-        "in English, including Array, Linked List, Stack, Queue, Tree, Root Node, Parent Node, "
-        "Child Node, Edge, Graph, Binary Search Tree, and Data Structure."
+        "தமிழ் மற்றும் English கலந்த பேச்சு. Tamil words spoken colloquially; do not translate. "
+        "Keep technical words in English exactly: Array, Linked List, Node, Head, Next, Pointer, "
+        "Data, Address, Memory, Stack, Queue, Tree, Root Node, Parent Node, Child Node, Edge, "
+        "Graph, Binary Search Tree, Data Structure, traversal. Tanglish coding lesson for students."
     )
     all_segments, clip_reports = [], []
     timeline_offset = 0.0
