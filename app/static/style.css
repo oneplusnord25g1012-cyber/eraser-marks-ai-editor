@@ -43,3 +43,15 @@ footer{color:#7887aa;text-align:center;font-size:12px;padding:24px}
 .animation-match p{color:#cbd6f3;border-top:1px solid #293958;padding-top:8px}
 .animation-match small{display:block;color:#9eafd5;margin-top:4px}
 .animation-save-status{margin-left:8px;color:#b9d9c9}
+
+/* Script-led editing workspace */
+.script-workspace{margin:14px 0;padding:16px;border:1px solid #58709e;border-radius:12px;background:#101b33}
+.script-workspace h3{margin:0 0 6px;font-size:16px;color:#e6ecff}
+.script-workspace .project-script{margin:8px 0 10px;min-height:150px;line-height:1.55}
+.save-script-btn{background:#b8c7ff;color:#101a35;padding:9px 13px}
+.script-save-status{display:inline-block;margin-left:10px;color:#b9d9c9;font-size:12px}
+.script-pairings{margin-top:16px;padding-top:12px;border-top:1px solid #40547c}
+.script-pairings>strong{display:block;margin-bottom:8px}
+.script-pair{display:grid;grid-template-columns:70px minmax(0,1fr) 24px minmax(0,1fr);gap:8px;align-items:center;padding:9px 0;border-top:1px solid #293958;font-size:12px}
+.script-pair span{overflow-wrap:anywhere;color:#cbd6f3}
+@media(max-width:600px){.script-pair{grid-template-columns:55px minmax(0,1fr)}.script-pair span:nth-child(3){display:none}.script-pair span:nth-child(4){grid-column:2}}
