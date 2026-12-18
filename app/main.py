@@ -1509,7 +1509,7 @@ def render_project_reel(project_id: str):
     rendered_modes = []
     durations = []
     filter_check = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30, check=False)
-    use_ass_captions = bool(re.search(r"\\bass\\s", (filter_check.stdout or "") + (filter_check.stderr or "")))
+    use_ass_captions = bool(re.search(r"\bass\s", (filter_check.stdout or "") + (filter_check.stderr or "")))
     try:
         for number, item in enumerate(items, 1):
             name = item.get("presenter_file")
