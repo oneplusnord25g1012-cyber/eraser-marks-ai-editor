@@ -276,6 +276,56 @@ def analyse_reference(file_info: dict) -> dict:
     }
 
 
+
+def tamil_to_roman(text: str) -> str:
+    """Convert Tamil-script Whisper output to readable Roman-script Tanglish."""
+    independent_vowels = {
+        "அ": "a", "ஆ": "aa", "இ": "i", "ஈ": "ee", "உ": "u", "ஊ": "oo",
+        "எ": "e", "ஏ": "ae", "ஐ": "ai", "ஒ": "o", "ஓ": "oh", "ஔ": "au",
+    }
+    vowel_signs = {
+        "ா": "aa", "ி": "i", "ீ": "ee", "ு": "u", "ூ": "oo",
+        "ெ": "e", "ே": "ae", "ை": "ai", "ொ": "o", "ோ": "oh", "ௌ": "au",
+    }
+    consonants = {
+        "க": "k", "ங": "ng", "ச": "s", "ஞ": "nj", "ட": "d", "ண": "n",
+        "த": "dh", "ந": "n", "ப": "p", "ம": "m", "ய": "y", "ர": "r",
+        "ல": "l", "வ": "v", "ழ": "zh", "ள": "l", "ற": "r", "ன": "n",
+        "ஜ": "j", "ஷ": "sh", "ஸ": "s", "ஹ": "h",
+    }
+    output = []
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char in independent_vowels:
+            output.append(independent_vowels[char])
+        elif char in consonants:
+            base = consonants[char]
+            if i + 1 < len(text) and text[i + 1] == "்":
+                output.append(base)
+                i += 1
+            elif i + 1 < len(text) and text[i + 1] in vowel_signs:
+                output.append(base + vowel_signs[text[i + 1]])
+                i += 1
+            else:
+                output.append(base + "a")
+        elif char == "ஃ":
+            output.append("h")
+        elif char in {"்", "ா", "ி", "ீ", "ு", "ூ", "ெ", "ே", "ை", "ொ", "ோ", "ௌ"}:
+            # Vowel signs and pulli are consumed with their preceding consonant.
+            pass
+        else:
+            output.append(char)
+        i += 1
+    return "".join(output)
+
+
+def romanize_tamil_transcript(text: str) -> str:
+    """Keep English text intact while transliterating Tamil script to Roman letters."""
+    return tamil_to_roman(text)
+
+
+
 def transcribe_presenter(file_items: list) -> dict:
     """Transcribe presenter clips from normalized audio; supports Tamil-English code-switching."""
     try:
@@ -385,9 +435,10 @@ def transcribe_presenter(file_items: list) -> dict:
                     no_speech_threshold=0.6
                 )
                 for seg in segments:
-                    text_value = (seg.text or "").strip()
-                    if not text_value:
+                    original_text = (seg.text or "").strip()
+                    if not original_text:
                         continue
+                    text_value = romanize_tamil_transcript(original_text)
                     row = {
                         "clip_index": index,
                         "clip_name": info.get("file_name"),
@@ -396,6 +447,7 @@ def transcribe_presenter(file_items: list) -> dict:
                         "timeline_start_seconds": round(timeline_offset + float(seg.start), 3),
                         "timeline_end_seconds": round(timeline_offset + float(seg.end), 3),
                         "text": text_value,
+                        "original_text": original_text,
                         "avg_logprob": round(float(getattr(seg, "avg_logprob", 0.0) or 0.0), 3),
                         "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0.0) or 0.0), 3),
                         "compression_ratio": round(float(getattr(seg, "compression_ratio", 0.0) or 0.0), 3)
@@ -426,13 +478,13 @@ def transcribe_presenter(file_items: list) -> dict:
         "status": status,
         "message": (
             f"Transcribed {successful} of {len(clip_reports)} presenter clips. "
-            f"Tanglish uses automatic language detection with the {model_name} multilingual model; technical terms are prompted in English."
+            f"Tamil speech is transliterated into Roman-script Tanglish; English technical terms are kept as spoken."
         ),
         "model": model_name,
         "device": "cpu / int8",
         "clips": clip_reports,
         "segments": all_segments,
-        "transcript_text": "\\n".join(s["text"] for s in all_segments)
+        "transcript_text": "\n".join(s["text"] for s in all_segments)
     }
 
 
