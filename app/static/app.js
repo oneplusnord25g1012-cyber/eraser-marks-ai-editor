@@ -42,12 +42,25 @@ function renderAnimationMatchResults(p){
 
 
 
+
+function renderOrderList(role,files,savedOrder){
+ const order=savedOrder?.[role]||files.map((_,i)=>i+1);
+ const rows=order.map((originalIndex,pos)=>{
+  const file=files[originalIndex-1]||{}, name=file.original_name||file.stored_name||("Clip "+originalIndex);
+  return '<div class="order-row" data-original-index="'+originalIndex+'"><span class="order-number">'+(pos+1)+'</span><span class="order-name">'+escapeHtml(name)+'</span><span class="order-actions"><button type="button" class="move-clip-btn" data-direction="-1" '+(pos===0?'disabled':'')+'>↑</button><button type="button" class="move-clip-btn" data-direction="1" '+(pos===order.length-1?'disabled':'')+'>↓</button></span></div>';
+ }).join("");
+ return '<div class="order-group"><strong>'+(role==="presenter"?"Jesica / presenter order":"Animation order")+'</strong><div class="clip-order-list" data-role="'+role+'">'+rows+'</div></div>';
+}
+function renderClipOrder(p){
+ const files=p.files||{};
+ return '<div class="clip-order-editor"><h4>Arrange clip order before drafting</h4><p class="hint">Move clips up or down. Pairing follows the new positions: presenter position 1 pairs with animation position 1. Source files are not changed.</p>'+renderOrderList("presenter",files.presenter||[],p.clip_order)+renderOrderList("animation",files.animation||[],p.clip_order)+'<button class="save-order-btn" data-project="'+escapeHtml(p.project_id)+'">Save clip order</button><span class="order-save-status" aria-live="polite"></span></div>';
+}
 function renderScriptWorkspace(p){
  const pairs=p.script_pairings||[];
  const rows=pairs.map(pair=>'<div class="script-pair"><b>Order '+pair.order+'</b><span>'+escapeHtml(pair.presenter||"No presenter clip")+'</span><span>↔</span><span>'+escapeHtml(pair.animation||"No animation clip")+'</span></div>').join("");
  const plan=p.edit_plan;
  const planButton=p.script_saved&&p.analysis?.transcription?.segments?.length?'<button class="build-plan-btn" data-project="'+escapeHtml(p.project_id)+'">'+(plan?'Rebuild draft timeline':'Build draft timeline')+'</button>':"";
- return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Clips are paired by upload order: presenter 1 with animation 1, presenter 2 with animation 2, etc.</p><textarea class="project-script" rows="8" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbering if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+planButton+(plan?renderEditPlan(p):"")+'</section>';
+ return '<section class="script-workspace"><h3>Script-led editing brief</h3><p class="hint">Paste the exact script used for Jesica recording and animation generation. Clips are paired by upload order: presenter 1 with animation 1, presenter 2 with animation 2, etc.</p><textarea class="project-script" rows="8" maxlength="20000" placeholder="Paste the full spoken script here. Keep scene or sequence numbering if available.">'+escapeHtml(p.script||"")+'</textarea><button class="save-script-btn" data-project="'+escapeHtml(p.project_id)+'">Save script and confirm clip order</button><span class="script-save-status" aria-live="polite"></span>'+(p.script_saved?renderClipOrder(p)+'<div class="script-pairings"><strong>Confirmed clip pairing</strong>'+rows+'</div>':"")+planButton+(plan?renderEditPlan(p):"")+'</section>';
 }
 function renderEditPlan(p){
  const plan=p.edit_plan||{}, items=plan.items||[];
@@ -84,6 +97,8 @@ async function loadProjects(){
   projectsEl.querySelectorAll(".save-transcript-btn").forEach(btn=>btn.addEventListener("click",()=>saveTranscriptEdits(btn)));
   projectsEl.querySelectorAll(".save-script-btn").forEach(btn=>btn.addEventListener("click",()=>saveProjectScript(btn)));
   projectsEl.querySelectorAll(".build-plan-btn").forEach(btn=>btn.addEventListener("click",()=>buildEditPlan(btn)));
+  projectsEl.querySelectorAll(".move-clip-btn").forEach(btn=>btn.addEventListener("click",()=>moveClip(btn)));
+  projectsEl.querySelectorAll(".save-order-btn").forEach(btn=>btn.addEventListener("click",()=>saveClipOrder(btn)));
   projectsEl.querySelectorAll(".save-plan-btn").forEach(btn=>btn.addEventListener("click",()=>saveEditPlan(btn)));
   projectsEl.querySelectorAll(".animation-preview-btn").forEach(btn=>btn.addEventListener("click",()=>loadAnimationPreviews(btn)));
 }
@@ -102,6 +117,24 @@ async function saveProjectScript(btn){
  catch(error){status.textContent="Could not save: "+error.message;btn.disabled=false;btn.textContent="Retry saving script";}
 }
 
+
+
+function moveClip(btn){
+ const list=btn.closest(".clip-order-list"), row=btn.closest(".order-row");
+ const rows=[...list.querySelectorAll(".order-row")], i=rows.indexOf(row), n=i+Number(btn.dataset.direction);
+ if(n<0||n>=rows.length)return;
+ if(n>i)row.after(rows[n]);else rows[n].before(row);
+ [...list.querySelectorAll(".order-row")].forEach((r,k)=>{r.querySelector(".order-number").textContent=String(k+1);const b=r.querySelectorAll(".move-clip-btn");b[0].disabled=k===0;b[1].disabled=k===rows.length-1;});
+}
+async function saveClipOrder(btn){
+ const panel=btn.closest(".clip-order-editor"),status=panel.querySelector(".order-save-status");
+ const order=role=>[...panel.querySelector('.clip-order-list[data-role="'+role+'"]').querySelectorAll(".order-row")].map(r=>Number(r.dataset.originalIndex));
+ btn.disabled=true;btn.textContent="Saving order…";
+ try{
+  const r=await fetch("/api/projects/"+encodeURIComponent(btn.dataset.project)+"/clip-order",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({presenter:order("presenter"),animation:order("animation")})});
+  const d=await readApiResponse(r);status.textContent=d.message;await loadProjects();
+ }catch(e){status.textContent="Could not save order: "+e.message;btn.disabled=false;btn.textContent="Retry saving order";}
+}
 
 async function buildEditPlan(btn){
  btn.disabled=true;btn.textContent="Building timeline…";
