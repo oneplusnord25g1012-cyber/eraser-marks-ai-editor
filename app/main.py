@@ -557,7 +557,10 @@ def analyse_project(project_id: str):
         raise HTTPException(status_code=400, detail="This project has no presenter clips.")
 
     style = analyse_reference(reference)
-    transcript = transcribe_presenter(presenter)
+    existing_transcript = ((metadata.get("analysis") or {}).get("transcription") or {})
+    # Reuse the saved timestamped transcript on a reference-only re-analysis.
+    # This avoids needlessly running the large local Whisper model again.
+    transcript = existing_transcript if existing_transcript.get("segments") else transcribe_presenter(presenter)
     analysis = {
         "reference_style": style,
         "transcription": transcript,
