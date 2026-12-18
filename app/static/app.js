@@ -65,10 +65,10 @@ function renderScriptWorkspace(p){
 function renderEditPlan(p){
  const plan=p.edit_plan||{}, items=plan.items||[];
  const rows=items.map((item,i)=>{
-  const choice=item.visual_mode==="animation_full"?"Paired animation":"Jesica / presenter";
+  const choice=item.visual_mode==="animation_full"?"Full-screen paired animation":"Jesica / presenter";
   return '<div class="timeline-row"><div class="timeline-row-head"><b>Scene '+(i+1)+' · '+choice+'</b><span>'+Number(item.source_in||0).toFixed(2)+'–'+Number(item.source_out||0).toFixed(2)+'s · '+escapeHtml(item.presenter_file||"presenter clip")+'</span></div><p class="timeline-caption">'+escapeHtml(item.speech_text||"")+'</p><small class="hint">AI decision: '+escapeHtml(item.decision_reason||"Keep the clearest visual for this part.")+'</small>'+(item.animation_file?'<small class="hint">Paired animation: '+escapeHtml(item.animation_file)+'</small>':'')+(item.callout?'<p class="timeline-callout-preview">'+escapeHtml(item.callout)+'</p>':'')+'</div>';
  }).join("");
- return '<div class="edit-plan"><div class="edit-plan-head"><strong>Automatic editing decisions · '+items.length+' speech segments</strong><p class="hint">'+escapeHtml(plan.method_note||"")+'</p><p class="hint">'+(plan.animation_scene_count||0)+' animation-led scenes selected automatically.</p></div>'+rows+(p.rendered_file?'<p><a class="render-link" href="/api/projects/'+escapeHtml(p.project_id)+'/rendered" target="_blank">Preview / download rendered Reel</a></p>':'')+'<button class="render-reel-btn" data-project="'+escapeHtml(p.project_id)+'">'+(p.render_status==="complete"?"Render again":"Render final Reel")+'</button><span class="render-status" aria-live="polite"></span></div>';
+ return '<div class="edit-plan"><div class="edit-plan-head"><strong>Automatic editing decisions · '+items.length+' speech segments</strong><p class="hint">'+escapeHtml(plan.method_note||"")+'</p><p class="hint">'+(plan.animation_scene_count||0)+' animation-led scenes · '+(plan.presenter_scene_count||0)+' presenter-led scenes selected automatically.</p></div>'+rows+(p.rendered_file?'<p><a class="render-link" href="/api/projects/'+escapeHtml(p.project_id)+'/rendered" target="_blank">Preview / download rendered Reel</a></p>':'')+'<button class="render-reel-btn" data-project="'+escapeHtml(p.project_id)+'">'+(p.render_status==="complete"?"Render again":"Render final Reel")+'</button><span class="render-status" aria-live="polite"></span></div>';
 }
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
