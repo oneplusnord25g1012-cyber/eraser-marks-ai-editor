@@ -1071,7 +1071,7 @@ def create_automatic_edit(project_id: str):
     if not presenter_segments:
         raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the editor has timestamped speech.")
     if not script:
-        raise HTTPException(status_code=400, detail="Save your script with [animation 1], [animation 2], etc. at the points where each animation should begin.")
+        raise HTTPException(status_code=400, detail="Save your script with [animation 1] or [Animation Video 1] markers where each animation should begin.")
 
     presenter = metadata.get("files", {}).get("presenter") or []
     animation = metadata.get("files", {}).get("animation") or []
@@ -1100,10 +1100,11 @@ def create_automatic_edit(project_id: str):
     def words(value):
         return [w.lower() for w in re.findall(r"[a-z0-9]+", str(value or ""))]
 
-    marker_pattern = re.compile(r"\[\s*animation\s*(\d+)\s*\]", re.IGNORECASE)
+    # Accept both [animation 2] and [Animation Video 2] marker styles.
+    marker_pattern = re.compile(r"\[\s*animation(?:\s+video)?\s*(\d+)\s*\]", re.IGNORECASE)
     marker_matches = list(marker_pattern.finditer(script))
     if not marker_matches:
-        raise HTTPException(status_code=400, detail="No animation markers found. Add markers such as [animation 1] or [animation 2] in the script.")
+        raise HTTPException(status_code=400, detail="No animation markers found. Add markers such as [animation 1] or [Animation Video 1] in the script.")
 
     # Remove marker tags while retaining a stable word index into the spoken script.
     clean_script = marker_pattern.sub(" ", script)
