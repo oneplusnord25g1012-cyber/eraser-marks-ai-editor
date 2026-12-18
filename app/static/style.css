@@ -24,3 +24,5 @@ footer{color:#7887aa;text-align:center;font-size:12px;padding:24px}
 .segment-row textarea{font-size:13px;line-height:1.5;min-height:54px}
 .save-transcript-btn{background:#b8c7ff;color:#101a35;padding:9px 13px}
 .save-status{display:inline-block;margin-left:10px;color:#b9d9c9;font-size:12px}
+
+.original-transcript{display:block;color:#9eafd5;font-size:12px;overflow-wrap:anywhere}
