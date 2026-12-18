@@ -145,7 +145,8 @@ async def create_project(
     presenter_files: list[UploadFile] = File(...),
     animation_files: list[UploadFile] = File(...),
     reference: UploadFile = File(...),
-    instruction: str = Form("")
+    instruction: str = Form(""),
+    script: str = Form("")
 ):
     presenter_files = [f for f in presenter_files if f.filename]
     animation_files = [f for f in animation_files if f.filename]
@@ -166,6 +167,7 @@ async def create_project(
     metadata = {
         "project_id": project_id,
         "instruction": instruction,
+        "script": script.strip(),
         "files": {"presenter": saved_presenter, "animation": saved_animation, "reference": saved_reference},
         "counts": {"presenter_clips": len(saved_presenter), "animation_clips": len(saved_animation), "reference_videos": 1},
         "status": "uploaded",
@@ -651,6 +653,37 @@ def save_animation_review(project_id: str, payload: dict):
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "animation_review": review, "message": "Animation descriptions and draft matches saved locally."}
 
+
+
+@app.post("/api/projects/{project_id}/script")
+def save_project_script(project_id: str, payload: dict):
+    """Save source script and deterministic same-index clip pairings."""
+    metadata_path, metadata = load_project(project_id)
+    if project_id != "779f9d07":
+        raise HTTPException(status_code=403, detail="Script-led editing is enabled only for the designated test project.")
+    script = payload.get("script")
+    if not isinstance(script, str):
+        raise HTTPException(status_code=400, detail="Script must be plain text.")
+    script = script.strip()
+    if len(script) > 20000:
+        raise HTTPException(status_code=400, detail="Script must be 20,000 characters or fewer.")
+    presenter = metadata.get("files", {}).get("presenter") or []
+    animation = metadata.get("files", {}).get("animation") or []
+    if isinstance(presenter, (dict, str)): presenter = [presenter]
+    if isinstance(animation, (dict, str)): animation = [animation]
+    pairings = []
+    for index in range(max(len(presenter), len(animation))):
+        p = presenter[index] if index < len(presenter) else None
+        a = animation[index] if index < len(animation) else None
+        pi = normalize_file_info(p, "presenter", index + 1) if p else {}
+        ai = normalize_file_info(a, "animation", index + 1) if a else {}
+        pairings.append({"order": index + 1, "presenter": (pi.get("original_name") or pi.get("stored_name")) if p else None, "animation": (ai.get("original_name") or ai.get("stored_name")) if a else None, "complete": bool(p and a)})
+    metadata["script"] = script
+    metadata["script_saved"] = True
+    metadata["script_pairings"] = pairings
+    metadata["next_step"] = "Source script saved. Same-numbered clips are paired by upload order; next build a script-aligned edit plan with callouts and transitions."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Same-numbered presenter and animation clips are paired by upload order."}
 
 
 @app.get("/api/projects")
