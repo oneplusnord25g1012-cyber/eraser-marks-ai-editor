@@ -1057,178 +1057,224 @@ def _align_animation_audio(presenter_segments: list, animation_segments: list) -
 
 @app.post("/api/projects/{project_id}/auto-edit")
 def create_automatic_edit(project_id: str):
-    """Create an audio-aligned edit plan using both presenter and animation voice-overs."""
+    """Build the edit timeline from explicit [animation N] markers in the saved script."""
     metadata_path, metadata = load_project(project_id)
     analysis = metadata.get("analysis") or {}
     presenter_transcript = analysis.get("transcription") or {}
     presenter_segments = presenter_transcript.get("segments") or []
-    animation_transcript = analysis.get("animation_transcription") or {}
-    animation_segments = animation_transcript.get("segments") or []
+    script = str(metadata.get("script") or "").strip()
     if not presenter_segments:
         raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the editor has timestamped speech.")
+    if not script:
+        raise HTTPException(status_code=400, detail="Save your script with [animation 1], [animation 2], etc. at the points where each animation should begin.")
 
-    presenter = metadata.get("files", {}).get("presenter") or []
-    animation = metadata.get("files", {}).get("animation") or []
-    if isinstance(presenter, (dict, str)):
-        presenter = [presenter]
-    if isinstance(animation, (dict, str)):
-        animation = [animation]
-
+    presenter = as_list(metadata.get("files", {}).get("presenter") or [])
+    animation = as_list(metadata.get("files", {}).get("animation") or [])
     order = metadata.get("clip_order") or {}
     p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
     a_order = order.get("animation") or list(range(1, len(animation) + 1))
-    p_position = {original: position for position, original in enumerate(p_order, 1)}
     inspection = metadata.get("inspection") or {}
-    animation_duration_by_index = {
-        index: float(row.get("duration_seconds") or 0)
-        for index, row in enumerate(inspection.get("animation") or [], 1) if row.get("ok")
-    }
-    animation_segments_by_index = {}
-    for row in animation_segments:
-        animation_segments_by_index.setdefault(int(row.get("clip_index") or 1), []).append(row)
+    presenter_rows = inspection.get("presenter") or []
+    animation_rows = inspection.get("animation") or []
+    p_duration = {i: float(row.get("duration_seconds") or 0) for i, row in enumerate(presenter_rows, 1) if row.get("ok")}
+    a_duration = {i: float(row.get("duration_seconds") or 0) for i, row in enumerate(animation_rows, 1) if row.get("ok")}
 
-    grouped = {}
-    for segment in presenter_segments:
-        grouped.setdefault(int(segment.get("clip_index") or 1), []).append(segment)
+    def words(value):
+        return [w.lower() for w in re.findall(r"[a-z0-9]+", str(value or ""))]
 
-    items = []
-    illustration_terms = {
-        "imagine", "suppose", "example", "consider", "picture", "visualise",
-        "visualize", "pretend", "scenario", "analogy", "treasure", "hunt"
-    }
-    alignment_reports = []
-    for original_index in sorted(grouped, key=lambda value: p_position.get(value, value)):
-        clip_segments = sorted(grouped[original_index], key=lambda row: float(row.get("start_seconds") or 0))
-        position = p_position.get(original_index, original_index)
-        presenter_info = normalize_file_info(presenter[original_index - 1], "presenter", original_index)
-        animation_original_index = a_order[position - 1] if position <= len(a_order) else None
-        animation_info = (
-            normalize_file_info(animation[animation_original_index - 1], "animation", animation_original_index)
-            if animation_original_index and animation_original_index <= len(animation) else {}
-        )
-        animation_name = (
-            animation_info.get("original_name") or animation_info.get("stored_name")
-            if animation_info else None
-        )
-        paired_animation_segments = animation_segments_by_index.get(animation_original_index, []) if animation_original_index else []
-        animation_duration = animation_duration_by_index.get(animation_original_index, 0.0) if animation_original_index else 0.0
-        alignment = _align_animation_audio(clip_segments, paired_animation_segments) if paired_animation_segments else {
-            "aligned": False, "reason": "No animation voice-over transcript was available."
-        }
-        alignment_start = alignment.get("presenter_start_seconds") if alignment.get("aligned") else None
+    marker_pattern = re.compile(r"\[\s*animation\s*(\d+)\s*\]", re.IGNORECASE)
+    marker_matches = list(marker_pattern.finditer(script))
+    if not marker_matches:
+        raise HTTPException(status_code=400, detail="No animation markers found. Add markers such as [animation 1] or [animation 2] in the script.")
 
-        # Fallback only when audio matching cannot establish a reliable offset:
-        # begin at an explicit analogy/example phrase, never at a late technical term.
-        if alignment_start is None and animation_name:
-            for segment in clip_segments:
-                words = set(re.findall(r"[a-z0-9]+", str(segment.get("text") or "").lower()))
-                cue = bool(words & illustration_terms)
-                if cue and len(words) >= 3:
-                    alignment_start = float(segment.get("start_seconds") or 0)
-                    alignment = {
-                        "aligned": False, "fallback": True,
-                        "presenter_start_seconds": round(alignment_start, 3),
-                        "reason": "No reliable voice-over match; using the spoken analogy start as a fallback."
-                    }
-                    break
-
-        alignment_end = (
-            alignment_start + animation_duration
-            if alignment_start is not None and animation_duration > 0 else None
-        )
-        alignment_reports.append({
-            "presenter_order": position,
-            "presenter_file": presenter_info.get("original_name"),
-            "animation_file": animation_name,
-            **alignment
+    # Remove marker tags while retaining a stable word index into the spoken script.
+    clean_script = marker_pattern.sub(" ", script)
+    script_tokens = words(clean_script)
+    marker_specs = []
+    for match in marker_matches:
+        animation_number = int(match.group(1))
+        before = marker_pattern.sub(" ", script[:match.start()])
+        before_tokens = words(before)
+        # Markers written after a sentence anchor that sentence's beginning.
+        # A marker on its own line / before any spoken words anchors the next sentence.
+        previous_text = before.rstrip()
+        previous_sentence = re.split(r"(?<=[.!?])\s+|\n+", previous_text)[-1].strip() if previous_text else ""
+        if previous_sentence and words(previous_sentence):
+            anchor_text = previous_sentence
+            anchor_index = max(0, len(before_tokens) - len(words(anchor_text)))
+        else:
+            following = marker_pattern.sub(" ", script[match.end():]).lstrip()
+            next_sentence = re.split(r"(?<=[.!?])\s+|\n+", following)[0].strip()
+            anchor_text = next_sentence
+            anchor_index = len(before_tokens)
+        marker_specs.append({
+            "animation_number": animation_number,
+            "anchor_text": anchor_text,
+            "script_token_index": anchor_index
         })
 
+    # Flatten presenter words in the confirmed clip order and preserve their local timestamps.
+    transcript_tokens = []
+    segments_by_clip = {}
+    for segment in presenter_segments:
+        clip_index = int(segment.get("clip_index") or 1)
+        segments_by_clip.setdefault(clip_index, []).append(segment)
+    for clip_index in p_order:
+        for segment in sorted(segments_by_clip.get(clip_index, []), key=lambda row: float(row.get("start_seconds") or 0)):
+            text_words = words(segment.get("text"))
+            start = float(segment.get("start_seconds") or 0)
+            end = float(segment.get("end_seconds") or start)
+            span = max(0.0, end - start)
+            for wi, word in enumerate(text_words):
+                transcript_tokens.append({
+                    "word": word, "clip_index": clip_index,
+                    "time": start + span * ((wi + 0.5) / max(1, len(text_words)))
+                })
+
+    # Align the complete written script to the spoken transcript. Marker positions
+    # then inherit the timestamp of the exact spoken phrase, not a guessed segment.
+    from difflib import SequenceMatcher
+    matcher = SequenceMatcher(
+        None, script_tokens, [row["word"] for row in transcript_tokens],
+        autojunk=False
+    )
+    script_to_transcript = {}
+    matched_count = 0
+    for block in matcher.get_matching_blocks():
+        matched_count += block.size
+        for step in range(block.size):
+            script_to_transcript[block.a + step] = block.b + step
+
+    marker_events = []
+    marker_reports = []
+    for spec in marker_specs:
+        number = spec["animation_number"]
+        if number < 1 or number > len(a_order):
+            marker_reports.append({
+                "animation_number": number, "anchor_text": spec["anchor_text"],
+                "status": "invalid_animation_number",
+                "message": f"Animation {number} is not present in the confirmed animation order."
+            })
+            continue
+        anchor = spec["script_token_index"]
+        # Prefer a match inside the marked sentence; allow a short look-ahead when
+        # Whisper omitted a word, but do not jump to an unrelated late technical term.
+        candidates = [
+            (idx, script_to_transcript[idx])
+            for idx in range(anchor, min(len(script_tokens), anchor + max(12, len(words(spec["anchor_text"])) + 5)))
+            if idx in script_to_transcript
+        ]
+        if not candidates:
+            candidates = [
+                (idx, script_to_transcript[idx])
+                for idx in range(max(0, anchor - 8), anchor)
+                if idx in script_to_transcript
+            ]
+        if not candidates:
+            marker_reports.append({
+                "animation_number": number, "anchor_text": spec["anchor_text"],
+                "status": "phrase_not_found",
+                "message": "The marked script phrase could not be located confidently in the presenter transcript."
+            })
+            continue
+        script_idx, transcript_idx = candidates[0]
+        timing = transcript_tokens[transcript_idx]
+        original_animation_index = a_order[number - 1]
+        animation_info = normalize_file_info(animation[original_animation_index - 1], "animation", original_animation_index)
+        animation_name = animation_info.get("original_name") or animation_info.get("stored_name")
+        duration = a_duration.get(original_animation_index, 0.0)
+        event = {
+            "animation_number": number,
+            "animation_original_index": original_animation_index,
+            "animation_file": animation_name,
+            "clip_index": timing["clip_index"],
+            "start_seconds": round(timing["time"], 3),
+            "duration_seconds": duration,
+            "anchor_text": spec["anchor_text"],
+            "matched_script_word": script_tokens[script_idx],
+            "matched_transcript_word": timing["word"]
+        }
+        marker_events.append(event)
+        marker_reports.append({**event, "status": "matched"})
+
+    # Events are clip-local. An animation ends at its natural duration, the next
+    # marker in that presenter clip, or the end of the presenter clip.
+    for clip_index in p_order:
+        clip_events = sorted(
+            [event for event in marker_events if event["clip_index"] == clip_index],
+            key=lambda event: event["start_seconds"]
+        )
+        for i, event in enumerate(clip_events):
+            clip_end = p_duration.get(clip_index, float("inf"))
+            next_start = clip_events[i + 1]["start_seconds"] if i + 1 < len(clip_events) else clip_end
+            event["end_seconds"] = round(min(
+                event["start_seconds"] + event["duration_seconds"],
+                next_start, clip_end
+            ), 3)
+
+    # A marker in one presenter clip must not leak into the next clip.
+    items = []
+    for clip_order_index, clip_index in enumerate(p_order, 1):
+        clip_segments = sorted(segments_by_clip.get(clip_index, []), key=lambda row: float(row.get("start_seconds") or 0))
+        presenter_info = normalize_file_info(presenter[clip_index - 1], "presenter", clip_index)
+        clip_events = [event for event in marker_events if event["clip_index"] == clip_index and event.get("end_seconds", 0) > event["start_seconds"]]
         for segment in clip_segments:
-            speech = str(segment.get("text") or "").strip()
-            words = set(re.findall(r"[a-z0-9]+", speech.lower()))
             source_in = float(segment.get("start_seconds") or 0)
             source_out = float(segment.get("end_seconds") or source_in)
             if source_out - source_in < 0.12:
                 continue
-
-            # Split at the aligned animation boundaries. This lets the animation
-            # enter/leave at the actual matched phrase rather than a whole Whisper
-            # segment early or late.
-            boundaries = [source_in, source_out]
-            if alignment_start is not None and source_in < alignment_start < source_out:
-                boundaries.append(alignment_start)
-            if alignment_end is not None and source_in < alignment_end < source_out:
-                boundaries.append(alignment_end)
-            boundaries = sorted(set(boundaries))
-            for piece_start, piece_end in zip(boundaries, boundaries[1:]):
+            boundaries = {source_in, source_out}
+            for event in clip_events:
+                if source_in < event["start_seconds"] < source_out:
+                    boundaries.add(event["start_seconds"])
+                if source_in < event["end_seconds"] < source_out:
+                    boundaries.add(event["end_seconds"])
+            points = sorted(boundaries)
+            for piece_start, piece_end in zip(points, points[1:]):
                 if piece_end - piece_start < 0.10:
                     continue
-                use_animation = bool(
-                    animation_name and alignment_start is not None and alignment_end is not None
-                    and piece_start >= alignment_start - 0.04
-                    and piece_end <= alignment_end + 0.04
-                    and piece_start - alignment_start < animation_duration
-                )
-                animation_seek = max(0.0, piece_start - alignment_start) if use_animation else 0.0
-
-                callout = ""
-                if "head" in words and ("null" in words or "pointer" in words):
-                    callout = "HEAD  →  NODE  →  NULL"
-                elif "head" in words and "next" in words:
-                    callout = "HEAD  →  NODE  →  NEXT"
-                elif "root" in words and ("parent" in words or "child" in words):
-                    callout = "ROOT  →  PARENT  →  CHILD"
-                elif "left" in words and "right" in words and ("tree" in words or "child" in words or "smaller" in words):
-                    callout = "LEFT: SMALLER     RIGHT: LARGER"
-                elif "stack" in words and ("push" in words or "pop" in words):
-                    callout = "PUSH  ↕  POP"
-                elif "queue" in words and ("front" in words or "rear" in words):
-                    callout = "FRONT  →  REAR"
-                elif "array" in words and ("index" in words or "element" in words):
-                    callout = "INDEX  →  ELEMENT"
-                elif "node" in words and ("address" in words or "pointer" in words):
-                    callout = "DATA  +  NEXT ADDRESS"
-
+                midpoint = (piece_start + piece_end) / 2
+                active = next((event for event in clip_events if event["start_seconds"] <= midpoint < event["end_seconds"]), None)
+                use_animation = bool(active)
                 items.append({
                     "segment_index": len(items),
-                    "clip_index": original_index,
-                    "presenter_order": position,
-                    "presenter_file": presenter_info.get("original_name"),
+                    "clip_index": clip_index,
+                    "presenter_order": clip_order_index,
+                    "presenter_file": presenter_info.get("original_name") or segment.get("clip_name"),
                     "source_in": round(piece_start, 3),
                     "source_out": round(piece_end, 3),
-                    "speech_text": speech,
-                    "animation_file": animation_name,
-                    "animation_original_index": animation_original_index,
-                    "animation_seek_seconds": round(animation_seek, 3),
+                    "speech_text": str(segment.get("text") or "").strip(),
+                    "animation_file": active["animation_file"] if active else None,
+                    "animation_original_index": active["animation_original_index"] if active else None,
+                    "animation_seek_seconds": round(max(0.0, piece_start - active["start_seconds"]), 3) if active else 0.0,
                     "visual_mode": "animation_full" if use_animation else "presenter",
-                    "callout": callout,
+                    "callout": "",
                     "transition": "dissolve",
                     "decision_reason": (
-                        "Animation voice-over is synchronised to the matching presenter phrase."
-                        if use_animation and alignment.get("aligned") else
-                        "Paired animation begins at the spoken analogy cue because audio matching was unavailable."
-                        if use_animation else
-                        "Presenter retained; no aligned animation audio interval covers this narration."
+                        f"Explicit [animation {active['animation_number']}] script marker; anchored to: {active['anchor_text']}"
+                        if active else "Presenter footage retained until the next explicit animation marker or animation end."
                     )
                 })
 
     blueprint = ((analysis.get("reference_style") or {}).get("editing_blueprint") or {})
     plan = {
         "items": items, "saved": True, "automatic": True,
-        "created_by": "dual-audio aligned reference-guided editor",
+        "created_by": "script-marker anchored editor",
         "reference_blueprint": blueprint,
-        "animation_alignment": alignment_reports,
+        "animation_alignment": marker_reports,
+        "script_marker_count": len(marker_specs),
+        "matched_marker_count": sum(1 for row in marker_reports if row.get("status") == "matched"),
         "decision_count": len(items),
         "animation_scene_count": sum(1 for row in items if row["visual_mode"] == "animation_full"),
         "presenter_scene_count": sum(1 for row in items if row["visual_mode"] == "presenter"),
-        "method_note": "Presenter narration remains the final soundtrack. Animation voice-overs are independently transcribed and matched against presenter speech to estimate the start offset; animation frames follow that matched timeline without looping. If a reliable audio match is unavailable, the editor falls back to an explicit analogy/example cue."
+        "method_note": "Explicit [animation N] markers in the saved script control which animation appears and when. The marked spoken sentence is aligned to Jesica's timestamped transcript; the animation starts at that phrase, plays once from its beginning, and returns to presenter footage when the animation ends or the next marker begins. Animation audio is used for diagnostics only; Jesica's narration remains the soundtrack."
     }
     metadata["edit_plan"] = plan
     metadata.pop("rendered_file", None)
     metadata["render_status"] = "plan_ready"
-    metadata["next_step"] = "Audio-aligned edit plan is ready. Render the Reel to apply the matched animation timing."
+    metadata["next_step"] = "Script-marker edit plan ready. Check the marker alignment report, then render the Reel."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    return {"project_id": project_id, "edit_plan": plan, "message": f"Audio-aligned edit plan created for {len(items)} speech segments."}
+    return {"project_id": project_id, "edit_plan": plan, "message": f"Built a script-marker timeline: {plan['matched_marker_count']} of {len(marker_specs)} animation markers matched to narration."}
 
 
 @app.post("/api/projects/{project_id}/render")
