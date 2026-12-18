@@ -275,6 +275,15 @@ def analyse_reference(file_info: dict) -> dict:
         "median_shot_seconds": median_shot,
         "shortest_shot_seconds": min(shot_lengths) if shot_lengths else None,
         "longest_shot_seconds": max(shot_lengths) if shot_lengths else None,
+        "editing_blueprint": {
+            "source": "Agnel John egg-tray array explainer reference",
+            "composition": "Portrait 9:16 presenter-led teaching; keep the presenter and physical teaching prop readable in presenter shots.",
+            "visual_rhythm": "Alternate direct-to-camera explanation with full-screen visual diagrams at concept-demonstration moments; return to presenter to resume the explanation.",
+            "graphics": "Use concise, high-contrast labels and diagram callouts that reinforce the exact spoken concept; keep captions readable and avoid clutter.",
+            "transitions": "Prefer clean cuts or short dissolves between presenter and explanatory visual; reserve bright flash transitions for occasional emphasis, not every cut.",
+            "ending": "Finish with a clear presenter sign-off or concise engagement card.",
+            "limitations": "This profile is derived from sampled frames and visual inspection. It is a reusable style guide, not frame-by-frame object or gesture recognition."
+        },
         "measurement_note": "Cut timing is estimated from visual scene changes. Caption wording, meaning, zoom intent and storytelling are not yet understood automatically."
     }
 
@@ -863,79 +872,134 @@ def _portrait_video_chain(input_label: str, caption_file: Path, callout_file: Pa
 
 @app.post("/api/projects/{project_id}/auto-edit")
 def create_automatic_edit(project_id: str):
-    """Create editing decisions from speech structure, paired clip order and lesson cues."""
+    """Build a reference-guided sequence using speech timing and the confirmed upload-order pairings."""
     metadata_path, metadata = load_project(project_id)
     segments = ((metadata.get("analysis") or {}).get("transcription") or {}).get("segments") or []
     if not segments:
         raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the editor has timestamped speech.")
+
     presenter = metadata.get("files", {}).get("presenter") or []
     animation = metadata.get("files", {}).get("animation") or []
-    if isinstance(presenter, (dict, str)): presenter = [presenter]
-    if isinstance(animation, (dict, str)): animation = [animation]
+    if isinstance(presenter, (dict, str)):
+        presenter = [presenter]
+    if isinstance(animation, (dict, str)):
+        animation = [animation]
+
     order = metadata.get("clip_order") or {}
     p_order = order.get("presenter") or list(range(1, len(presenter) + 1))
     a_order = order.get("animation") or list(range(1, len(animation) + 1))
     p_position = {original: position for position, original in enumerate(p_order, 1)}
+
+    # Group speech by presenter clip so each ordered presenter clip stays paired
+    # with the animation at the same confirmed upload-order position.
+    grouped = {}
+    for segment in segments:
+        original_index = int(segment.get("clip_index") or 1)
+        grouped.setdefault(original_index, []).append(segment)
+
+    items = []
     concept_terms = {
         "node", "linked", "list", "array", "stack", "queue", "tree", "graph",
         "pointer", "address", "memory", "root", "parent", "child", "edge",
-        "head", "next", "null", "binary", "search", "traversal", "element"
+        "head", "next", "null", "binary", "search", "traversal", "element",
+        "index", "indices", "value", "data", "left", "right", "front", "rear",
+        "push", "pop", "insert", "delete", "access", "algorithm"
     }
-    explanation_terms = {"imagine", "example", "suppose", "consider", "visualise", "visualize", "look", "see"}
-    items, previous_clip = [], None
-    for segment in segments:
-        original_index = int(segment.get("clip_index") or 1)
+    explanation_terms = {
+        "example", "imagine", "suppose", "consider", "visualise", "visualize",
+        "look", "see", "first", "next", "then", "step", "means", "works"
+    }
+
+    for original_index in sorted(grouped, key=lambda value: p_position.get(value, value)):
+        clip_segments = grouped[original_index]
         position = p_position.get(original_index, original_index)
-        animation_info = normalize_file_info(animation[a_order[position - 1] - 1], "animation", position) if position <= len(a_order) else {}
-        speech = str(segment.get("text") or "").strip()
-        words = set(re.findall(r"[a-z0-9]+", speech.lower()))
-        concept_hit = bool(words & concept_terms)
-        explanation_hit = bool(words & explanation_terms)
-        # The user's upload-order rule is authoritative. Show its paired animation at
-        # explanatory/concept moments; keep the presenter visible for the rest.
-        use_animation = bool(animation_info and (concept_hit or explanation_hit))
-        callout = ""
-        if "head" in words and "next" in words:
-            callout = "HEAD  →  NODE  →  NEXT"
-        elif "root" in words and ("parent" in words or "child" in words):
-            callout = "ROOT  →  PARENT  →  CHILD"
-        elif "left" in words and "right" in words and ("tree" in words or "child" in words):
-            callout = "LEFT: SMALLER     RIGHT: LARGER"
-        elif "stack" in words and ("push" in words or "pop" in words):
-            callout = "PUSH  ↕  POP"
-        elif "queue" in words and ("front" in words or "rear" in words):
-            callout = "FRONT  →  REAR"
-        items.append({
-            "segment_index": len(items),
-            "clip_index": original_index,
-            "presenter_order": position,
-            "presenter_file": normalize_file_info(presenter[original_index - 1], "presenter", original_index).get("original_name"),
-            "source_in": float(segment.get("start_seconds") or 0),
-            "source_out": float(segment.get("end_seconds") or segment.get("start_seconds") or 0),
-            "speech_text": speech,
-            "animation_file": animation_info.get("original_name") or animation_info.get("stored_name") if animation_info else None,
-            "animation_original_index": a_order[position - 1] if position <= len(a_order) else None,
-            "visual_mode": "animation_full" if use_animation else "presenter",
-            "callout": callout,
-            "transition": "dissolve",
-            "decision_reason": "Paired animation used for a concept/explanation cue." if use_animation else "Presenter retained for direct explanation and continuity."
-        })
-        previous_clip = original_index
+        presenter_info = normalize_file_info(presenter[original_index - 1], "presenter", original_index)
+        animation_info = (
+            normalize_file_info(animation[a_order[position - 1] - 1], "animation", position)
+            if position <= len(a_order) and a_order[position - 1] <= len(animation)
+            else {}
+        )
+        count = len(clip_segments)
+
+        for local_index, segment in enumerate(clip_segments):
+            speech = str(segment.get("text") or "").strip()
+            words = set(re.findall(r"[a-z0-9]+", speech.lower()))
+            concept_hit = bool(words & concept_terms)
+            explanation_hit = bool(words & explanation_terms)
+
+            # Follow the reference's presenter -> explanatory visual -> presenter
+            # rhythm. Semantic cues can bring the paired animation in earlier.
+            middle_band = count >= 2 and 0 < local_index < count - 1
+            second_of_two = count == 2 and local_index == 1
+            use_animation = bool(animation_info) and (
+                concept_hit or (explanation_hit and (middle_band or second_of_two))
+                or middle_band or second_of_two
+            )
+            callout = ""
+            if "head" in words and "next" in words:
+                callout = "HEAD  →  NODE  →  NEXT"
+            elif "root" in words and ("parent" in words or "child" in words):
+                callout = "ROOT  →  PARENT  →  CHILD"
+            elif "left" in words and "right" in words and ("tree" in words or "child" in words or "smaller" in words):
+                callout = "LEFT: SMALLER     RIGHT: LARGER"
+            elif "stack" in words and ("push" in words or "pop" in words):
+                callout = "PUSH  ↕  POP"
+            elif "queue" in words and ("front" in words or "rear" in words):
+                callout = "FRONT  →  REAR"
+            elif "array" in words and ("index" in words or "element" in words):
+                callout = "INDEX  →  ELEMENT"
+            elif "node" in words and ("address" in words or "pointer" in words):
+                callout = "DATA  +  NEXT ADDRESS"
+            elif concept_hit:
+                cue = next((term.upper() for term in (
+                    "array", "linked", "stack", "queue", "tree", "graph",
+                    "node", "pointer", "index", "root", "element"
+                ) if term in words), "")
+                callout = cue
+
+            animation_name = (
+                animation_info.get("original_name") or animation_info.get("stored_name")
+                if animation_info else None
+            )
+            items.append({
+                "segment_index": len(items),
+                "clip_index": original_index,
+                "presenter_order": position,
+                "presenter_file": presenter_info.get("original_name"),
+                "source_in": float(segment.get("start_seconds") or 0),
+                "source_out": float(segment.get("end_seconds") or segment.get("start_seconds") or 0),
+                "speech_text": speech,
+                "animation_file": animation_name,
+                "animation_original_index": a_order[position - 1] if animation_name else None,
+                "visual_mode": "animation_full" if use_animation else "presenter",
+                "callout": callout,
+                "transition": "dissolve",
+                "decision_reason": (
+                    "Paired animation selected for the explanatory middle of this presenter clip, following the reference's presenter-to-visual-to-presenter rhythm."
+                    if use_animation else
+                    "Presenter retained for the opening, closing or direct-to-camera explanation, following the reference composition."
+                )
+            })
+
+    reference_style = ((metadata.get("analysis") or {}).get("reference_style") or {})
+    blueprint = reference_style.get("editing_blueprint") or {}
     plan = {
         "items": items,
         "saved": True,
         "automatic": True,
-        "created_by": "local speech-structure editing rules",
-        "method_note": "Automatic first-pass edit: transcript cues choose when the paired animation appears; the presenter remains on screen for direct explanation. Captions and short dissolves are applied during rendering. This local pass does not yet recognise hand gestures or visually understand animation frames.",
+        "created_by": "reference-guided local editing rules",
+        "reference_blueprint": blueprint,
+        "method_note": "The edit follows the saved Agnel John reference profile: presenter-led openings and returns, paired full-screen animation during explanatory sections, concise concept callouts, portrait framing and short dissolves. Pairing follows the saved presenter/animation order. Local processing does not yet identify hand gestures or understand every animation frame, so it cannot promise gesture-triggered overlays.",
         "decision_count": len(items),
-        "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full")
+        "animation_scene_count": sum(1 for item in items if item["visual_mode"] == "animation_full"),
+        "presenter_scene_count": sum(1 for item in items if item["visual_mode"] == "presenter")
     }
     metadata["edit_plan"] = plan
     metadata.pop("rendered_file", None)
     metadata["render_status"] = "plan_ready"
-    metadata["next_step"] = "Automatic edit decisions are ready. Render the Reel to apply portrait framing, captions and smooth transitions."
+    metadata["next_step"] = "Reference-guided edit decisions are ready. Render the Reel to apply portrait framing, captions, concept callouts and smooth transitions."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    return {"project_id": project_id, "edit_plan": plan, "message": f"AI edit plan created for {len(items)} speech segments."}
+    return {"project_id": project_id, "edit_plan": plan, "message": f"Reference-guided edit plan created for {len(items)} speech segments."}
 
 
 @app.post("/api/projects/{project_id}/render")
