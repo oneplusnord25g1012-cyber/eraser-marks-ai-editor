@@ -1098,7 +1098,17 @@ def render_project_reel(project_id: str):
             ]
             result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False, cwd=str(BASE))
             if result.returncode != 0 or not segment_path.exists():
-                raise HTTPException(status_code=500, detail=f"Could not render scene {number}: {(result.stderr or 'FFmpeg failed')[-900:]}")
+                diagnostic = (result.stderr or "FFmpeg failed without returning stderr").strip()
+                # Preserve the complete FFmpeg diagnostic; the short tail often hides
+                # the actual drawtext option or file that caused the filter failure.
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        f"Could not render scene {number}. FFmpeg exit code: {result.returncode}.\n"
+                        f"Diagnostic:\n{diagnostic[-6000:]}\n"
+                        f"Filter graph:\n{filter_graph}"
+                    )
+                )
             rendered_segments.append(segment_path)
             rendered_modes.append("animation_full" if use_animation else "presenter")
             durations.append(duration)
