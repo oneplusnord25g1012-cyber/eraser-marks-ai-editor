@@ -659,8 +659,6 @@ def save_animation_review(project_id: str, payload: dict):
 def save_project_script(project_id: str, payload: dict):
     """Save source script and deterministic same-index clip pairings."""
     metadata_path, metadata = load_project(project_id)
-    if project_id != "779f9d07":
-        raise HTTPException(status_code=403, detail="Script-led editing is enabled only for the designated test project.")
     script = payload.get("script")
     if not isinstance(script, str):
         raise HTTPException(status_code=400, detail="Script must be plain text.")
@@ -684,6 +682,103 @@ def save_project_script(project_id: str, payload: dict):
     metadata["next_step"] = "Source script saved. Same-numbered clips are paired by upload order; next build a script-aligned edit plan with callouts and transitions."
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"project_id": project_id, "script_characters": len(script), "pairings": pairings, "message": "Script saved. Same-numbered presenter and animation clips are paired by upload order."}
+
+
+@app.post("/api/projects/{project_id}/edit-plan")
+def edit_plan(project_id: str, payload: dict):
+    """Build or save a human-editable script-led timeline; never alters source media."""
+    metadata_path, metadata = load_project(project_id)
+    analysis = metadata.get("analysis") or {}
+    transcription = analysis.get("transcription") or {}
+    segments = transcription.get("segments") or []
+    if not segments:
+        raise HTTPException(status_code=400, detail="Analyse the presenter clips first so the edit plan has timestamped speech.")
+    if not (metadata.get("script") or "").strip():
+        raise HTTPException(status_code=400, detail="Paste and save the full spoken script before building the edit plan.")
+    presenter = metadata.get("files", {}).get("presenter") or []
+    animation = metadata.get("files", {}).get("animation") or []
+    if isinstance(presenter, (dict, str)): presenter = [presenter]
+    if isinstance(animation, (dict, str)): animation = [animation]
+    if "items" in payload:
+        items = payload.get("items")
+        if not isinstance(items, list) or len(items) != len(segments):
+            raise HTTPException(status_code=400, detail="Submit one timeline edit for every timestamped speech segment.")
+        allowed_visuals = {"presenter", "animation_full", "picture_in_picture", "split"}
+        allowed_transitions = {"cut", "dissolve", "zoom"}
+        saved = []
+        for index, (item, source) in enumerate(zip(items, segments)):
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail=f"Timeline row {index + 1} is invalid.")
+            visual = item.get("visual_mode", "presenter")
+            transition = item.get("transition", "cut")
+            callout = str(item.get("callout", "")).strip()
+            text_value = str(item.get("speech_text", source.get("text", ""))).strip()
+            if visual not in allowed_visuals or transition not in allowed_transitions or len(callout) > 180 or not text_value or len(text_value) > 1200:
+                raise HTTPException(status_code=400, detail=f"Timeline row {index + 1} has an invalid visual, transition, callout or caption.")
+            saved.append({
+                "segment_index": index,
+                "clip_index": int(source.get("clip_index", 1)),
+                "presenter_file": source.get("clip_name"),
+                "source_in": source.get("start_seconds"),
+                "source_out": source.get("end_seconds"),
+                "timeline_in": source.get("timeline_start_seconds"),
+                "timeline_out": source.get("timeline_end_seconds"),
+                "speech_text": text_value,
+                "animation_file": item.get("animation_file"),
+                "visual_mode": visual,
+                "callout": callout,
+                "transition": transition
+            })
+        plan = metadata.get("edit_plan") or {}
+        plan["items"] = saved
+        plan["saved"] = True
+        plan["saved_item_count"] = len(saved)
+        metadata["edit_plan"] = plan
+        metadata["next_step"] = "Editable draft timeline saved. Review visuals and callouts; rendering and gesture-aware tracking are separate next steps."
+        metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        return {"project_id": project_id, "saved_items": len(saved), "message": "Timeline edits saved locally. Original videos remain unchanged."}
+
+    pairings = []
+    for index in range(max(len(presenter), len(animation))):
+        p = presenter[index] if index < len(presenter) else None
+        a = animation[index] if index < len(animation) else None
+        pi = normalize_file_info(p, "presenter", index + 1) if p else {}
+        ai = normalize_file_info(a, "animation", index + 1) if a else {}
+        pairings.append({
+            "order": index + 1,
+            "presenter": (pi.get("original_name") or pi.get("stored_name")) if p else None,
+            "animation": (ai.get("original_name") or ai.get("stored_name")) if a else None,
+            "complete": bool(p and a)
+        })
+    items = []
+    for index, segment in enumerate(segments):
+        clip_index = int(segment.get("clip_index") or 1)
+        animation_info = normalize_file_info(animation[clip_index - 1], "animation", clip_index) if clip_index <= len(animation) else {}
+        items.append({
+            "segment_index": index,
+            "clip_index": clip_index,
+            "presenter_file": segment.get("clip_name"),
+            "source_in": segment.get("start_seconds"),
+            "source_out": segment.get("end_seconds"),
+            "timeline_in": segment.get("timeline_start_seconds"),
+            "timeline_out": segment.get("timeline_end_seconds"),
+            "speech_text": segment.get("text", ""),
+            "animation_file": animation_info.get("original_name") or animation_info.get("stored_name") if animation_info else None,
+            "visual_mode": "presenter",
+            "callout": "",
+            "transition": "cut"
+        })
+    plan = {
+        "items": items,
+        "pairings": pairings,
+        "script": metadata.get("script", ""),
+        "saved": False,
+        "method_note": "Draft uses the timestamped presenter transcript and pairs animation by the same upload-order index. It does not claim to understand animation meaning or detect gestures. Choose the visual mode and add callouts after reviewing each row."
+    }
+    metadata["edit_plan"] = plan
+    metadata["next_step"] = "Draft timeline created from speech timestamps and same-order clip pairing. Review the visual choices, captions, callouts and transitions."
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"project_id": project_id, "edit_plan": plan, "message": "Draft timeline created. Review and adjust each row before rendering."}
 
 
 @app.get("/api/projects")
