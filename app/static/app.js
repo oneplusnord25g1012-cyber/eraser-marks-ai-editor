@@ -17,14 +17,15 @@ function renderAnalysis(p){
   const a=p.analysis;if(!a)return "";
   const s=a.reference_style||{};const t=a.transcription||{};
   const cuts=(s.cut_timestamps_seconds||[]).slice(0,24).map(x=>`${Number(x).toFixed(1)}s`).join(", ");
-  const transcript=(t.transcript_text||"").trim();
+  const segments=t.segments||[];
   const clipRows=(t.clips||[]).map(c=>{
     const quality=c.average_log_probability!==undefined?`Avg log-prob: ${c.average_log_probability} · Low-confidence segments: ${c.low_confidence_segments??0}`:"";
-    const details=[c.language?`Language: ${c.language}${c.language_probability? ` (${Math.round(c.language_probability*100)}%)`: ""}`: "",`Segments: ${c.segments??0}`,quality,c.error||c.message||""].filter(Boolean).join(" · ");
+    const details=[c.language?`Language: ${c.language}${c.language_probability? ` (${Math.round(c.language_probability*100)}%)`: ""}`:"",`Segments: ${c.segments??0}`,quality,c.error||c.message||""].filter(Boolean).join(" · ");
     return `<li><b>${escapeHtml(c.file_name||`Clip ${c.clip_index}`)}</b> — ${escapeHtml(c.status||"unknown")}<small>${escapeHtml(details)}</small></li>`;
   }).join("");
-  const summary=t.message||`${t.segments?.length||0} timestamped speech segments · ${t.model||""} model · ${t.device||""}`;
-  return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription · Tanglish (Roman script)</strong><p class="hint">Tamil words are written using English letters, not translated. English technical terms are retained.</p><p>${escapeHtml(summary)}</p>${clipRows?`<details><summary>Per-clip transcription diagnostics</summary><ul>${clipRows}</ul></details>`:""}${transcript?`<details><summary>Show transcript</summary><pre>${escapeHtml(transcript)}</pre></details>`:""}</div>`;
+  const summary=t.message||`${segments.length} timestamped speech segments · ${t.model||""} model · ${t.device||""}`;
+  const editor=segments.length?`<details class="transcript-editor"><summary>Review and correct transcript (${segments.length} timestamped segments)</summary><p class="hint">Edit the Roman-script Tanglish below. Each correction is saved locally; original audio and timestamps remain unchanged. Uncertain words should be checked against the recording.</p><div class="transcript-segments">${segments.map((seg,i)=>`<label class="segment-row"><span>Segment ${i+1} · ${Number(seg.start_seconds||0).toFixed(2)}–${Number(seg.end_seconds||0).toFixed(2)}s · ${escapeHtml(seg.clip_name||"Presenter clip")}</span><textarea class="transcript-edit" data-segment-index="${i}" rows="2">${escapeHtml(seg.text||"")}</textarea></label>`).join("")}</div><button class="save-transcript-btn" data-project="${escapeHtml(p.project_id)}">Save transcript corrections</button><span class="save-status" aria-live="polite"></span></details>`:"";
+  return `<div class="analysis"><strong>Reference style analysis</strong><p>${escapeHtml(s.orientation||"?")} · ${escapeHtml(s.resolution||"?")} · ${escapeHtml(s.detected_cut_count??0)} detected cuts · average shot ${escapeHtml(s.average_shot_seconds??"?")}s · median ${escapeHtml(s.median_shot_seconds??"?")}s</p><small>Detected cut timestamps: ${escapeHtml(cuts||"No clear cuts detected")}</small><p class="hint">${escapeHtml(s.measurement_note||"")}</p><strong>Speech transcription · Tanglish (Roman script)</strong><p class="hint">Tamil words are written using English letters, not translated. English technical terms are retained.</p><p>${escapeHtml(summary)}</p>${clipRows?`<details><summary>Per-clip transcription diagnostics</summary><ul>${clipRows}</ul></details>`:""}${editor}${segments.length?`<details><summary>Show transcript (plain text)</summary><pre>${escapeHtml(t.transcript_text||segments.map(x=>x.text).join("\\n"))}</pre></details>`:""}</div>`;
 }
 function renderInspection(p){
   const report=p.inspection;if(!report)return "";
@@ -46,6 +47,7 @@ async function loadProjects(){
   }).join("");
   projectsEl.querySelectorAll(".inspect-btn").forEach(btn=>btn.addEventListener("click",()=>inspectProject(btn.dataset.project,btn)));
   projectsEl.querySelectorAll(".analyse-btn").forEach(btn=>btn.addEventListener("click",()=>analyseProject(btn.dataset.project,btn)));
+  projectsEl.querySelectorAll(".save-transcript-btn").forEach(btn=>btn.addEventListener("click",()=>saveTranscriptEdits(btn)));
 }
 async function readApiResponse(response){
   const raw=await response.text();
@@ -53,6 +55,20 @@ async function readApiResponse(response){
   try{data=raw?JSON.parse(raw):{};}catch{throw new Error(`Server returned a non-JSON response (HTTP ${response.status}). Check the app terminal for the backend error, then retry.`);}
   if(!response.ok)throw new Error(data.detail||`Request failed (HTTP ${response.status})`);
   return data;
+}
+async function saveTranscriptEdits(btn){
+  const editor=btn.closest(".transcript-editor");
+  const status=editor.querySelector(".save-status");
+  const texts=[...editor.querySelectorAll(".transcript-edit")].map(input=>input.value);
+  btn.disabled=true;btn.textContent="Saving corrections…";status.textContent="";
+  try{
+    const r=await fetch(`/api/projects/${encodeURIComponent(btn.dataset.project)}/transcription/edits`,{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({texts})
+    });
+    const d=await readApiResponse(r);
+    status.textContent=d.message||"Saved.";
+    await loadProjects();
+  }catch(err){status.textContent=`Could not save: ${err.message}`;btn.disabled=false;btn.textContent="Retry saving corrections";}
 }
 async function inspectProject(id,btn){
   btn.disabled=true;btn.textContent="Inspecting media…";
