@@ -278,7 +278,26 @@ def analyse_reference(file_info: dict) -> dict:
 def transcribe_presenter(file_items: list) -> dict:
     """Transcribe presenter clips from normalized audio; supports Tamil-English code-switching."""
     try:
+        import av
         from faster_whisper import WhisperModel
+
+        # Compatibility shim for older PyAV releases that do not accept
+        # the metadata_errors keyword used by some Faster-Whisper versions.
+        if not getattr(av, "_eraser_marks_open_compat", False):
+            _original_av_open = av.open
+
+            def _compatible_av_open(*args, **kwargs):
+                try:
+                    return _original_av_open(*args, **kwargs)
+                except TypeError as exc:
+                    if "metadata_errors" not in kwargs or "metadata_errors" not in str(exc):
+                        raise
+                    compatible_kwargs = dict(kwargs)
+                    compatible_kwargs.pop("metadata_errors", None)
+                    return _original_av_open(*args, **compatible_kwargs)
+
+            av.open = _compatible_av_open
+            av._eraser_marks_open_compat = True
     except ImportError:
         return {
             "available": False, "status": "not_installed",
